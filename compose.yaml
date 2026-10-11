@@ -55,6 +55,12 @@ services:
       # Fuer den vollen Speed STRATA_DATA_DIR auf ein ext4-Verzeichnis auf derselben
       # NVMe setzen (in .env), sonst MUSS PLE_IO=mmap gesetzt sein.
       - ${STRATA_DATA_DIR:-./data}:/data:Z
+      # Strata merkt sich PC-abhaengige Dinge (u.a. das Ergebnis von --calibrate) in
+      # settings.json unterhalb von ~/.config/strata. Im Container ist das /root und
+      # damit im Image-Layer: ein Recreate - auch ein REINSTALL=1 - wirft es weg, und
+      # setup_calibration() (setup.py:4187) kann die gemessenen Werte nicht mehr
+      # anwenden. Deshalb liegt das Verzeichnis im Volume.
+      - ${STRATA_DATA_DIR:-./data}/settings:/root/.config/strata:Z
 
     ports:
       - "8090:8090"            # 8080 = llama-server, 8081 = llama-embed

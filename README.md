@@ -191,7 +191,11 @@ fehlenden Experten, die kopiert statt per CPU gerechnet werden), `--spec-min-p` 
 der Draft-Ebene ein weiteres geratenes Token sein darf), `--pool-workers` (CPU-Threads) und
 die Cache-Anpassung. Kosten: **15–30 Minuten**, der PC ist dabei beschäftigt und der Dienst
 nicht erreichbar. Behalten wird ein Wert nur, wenn er mehr als 3 % schneller ist; das
-Ergebnis wird pro Rechner und Modell gemerkt und überlebt Updates.
+Ergebnis wird pro Rechner und Modell gemerkt und überlebt Updates. Das Merken passiert in
+`~/.config/strata/settings.json` (`setup.py:3698`); im Container ist das `/root` und damit
+Image-Layer — `compose.yaml` bindet deshalb `<Datenverzeichnis>/settings` dorthin ein. Ohne
+diesen Mount würde jeder Recreate (auch `REINSTALL=1`) die Messung wegwerfen, und
+`setup_calibration()` (`setup.py:4187`) könnte die Werte beim nächsten Setup nicht anwenden.
 
 ```bash
 # im Container, während der Dienst laeuft -> erst stoppen, dann kalibrieren
@@ -235,6 +239,40 @@ unbekannte Werte geben 400 zurück statt still auf einen Default zu fallen.
 (`~/.config/opencode/opencode.jsonc`, Key in `~/.config/opencode/strata.key`).
 Auswahl in OpenCode: `/models` → `strata/qwen3.8-flash-next-iq3_s`.
 
+### Open WebUI auf einem anderen Rechner
+
+Verbunden über die **verkabelte** Schnittstelle — `enp14s0` hat die Default-Route
+(metric 100), das WLAN `wlp15s0` steht daneben bei metric 600:
+
+| Feld | Wert |
+|---|---|
+| URL | `http://192.168.1.74:8090/v1` |
+| API-Key | identisch zu `API_KEY` in `.env` |
+| Modell | kommt automatisch aus `/v1/models`: `qwen3.8-flash-next-iq3_s` |
+
+Pro Modell: `max_tokens` **32000**, alle Felder mit dem Zusatz `(Ollama)` **leer** lassen,
+Funktionsaufruf *Auto*, Reasoning Effort *Standard* (leer), Streaming an.
+
+Open WebUI hat bei einer OpenAI-Verbindung **kein einstellbares Kontextfenster pro Modell** —
+die Modellgrenze kommt vom Server. Der Ersatz ist die Kontextverdichtung:
+*Einstellungen → Experience → Interface → „Schwellwert für Kontextverdichtung"* auf
+**100000**. Oberhalb verdichtet sie die ältesten rund 60 % der Unterhaltung. Nicht zu
+verwechseln mit dem RAG-Kontextfenster unter *Einstellungen → Documents* (Standard 2048).
+
+Durchgetestet mit diesem Server: Bildanhnge als base64-`data:`-URL werden gelesen, Streaming
+funktioniert, Denkprozesse kommen als `reasoning_content` zurück, `tools`/`tool_choice` werden
+unterstützt. `reasoning_effort` akzeptiert nur `none`/`low`/`medium`/`high`/`xhigh` — alles
+andere ist HTTP 400, kein stiller Fallback.
+
+**Firewall:** `ufw` ist aktiv. Ob 8090 durchgereicht wird, lässt sich nur von der anderen
+Maschine aus prüfen:
+
+```bash
+curl -s -m 5 http://192.168.1.74:8090/health     # auf 192.168.1.24 ausfuehren
+# /health antwortet ohne Key. Bei Timeout oder keine Verbindung:
+sudo ufw allow from 192.168.1.24 to any port 8090 proto tcp
+```
+
 ---
 
 ## Messen und testen
@@ -274,6 +312,7 @@ vor **jeder** Kontextstufe neu starten (`podman restart llama-server`).
 | HTTP 400 „Kontextüberschreitung" | Prompt zu lang. Faustregel hier: 2,8 Token pro Wort (Code dichter als Prosa). `max_tokens` allein ist seit aktiviertem `fit_max_tokens` kein Grund mehr für 400 |
 | Änderung über `POST /config` war nach einem Recreate weg | Der Schreibvorgang ersetzt den Symlink `/opt/strata/strata-<modell>.json` durch eine echte Datei im Image-Layer. `entrypoint.sh` holt sie beim nächsten Start ins Volume zurück |
 | llama.cpp startet nicht / OOM | Strata läuft noch — GPU ist belegt. `podman compose stop` |
+| Anderer Rechner kommt nicht an Port 8090 heran | `ufw` ist aktiv. Test von der anderen Maschine: `curl -s -m 5 http://192.168.1.74:8090/health` (antwortet ohne Key). Freischalten: `sudo ufw allow from 192.168.1.24 to any port 8090 proto tcp`. Erste Adresse ist die verkabelte `enp14s0` (192.168.1.74), nicht die WLAN-Adresse |
 
 ---
 

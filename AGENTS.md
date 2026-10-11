@@ -119,6 +119,13 @@ verschwindet — ohne das blieb `--expert-profile` auf dem gelernten Profil steh
 `setup.py` wieder das ausgelieferte geschrieben hätte. Wirkt ab dem nächsten Recreate, und
 `ENGINE_ARGS` muss dafür in `compose.yaml` stehen (Fallen **1**).
 
+**10. `~/.config/strata/settings.json` liegt im Image-Layer, nicht im Volume.**
+Dort merkt sich Strata PC-abhängige Entscheidungen, darunter das Ergebnis von `--calibrate`
+(`setup.py:4170`). `compose.yaml` bindet deshalb `<Datenverzeichnis>/settings` nach
+`/root/.config/strata` ein. Ohne den Mount wäre die Messung beim nächsten `REINSTALL=1` weg:
+die Config wird dabei neu geschrieben, und `setup_calibration()` (`setup.py:4187`) holt die
+gemessenen Werte aus genau dieser settings.json zurück.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
