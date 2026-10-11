@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Start Strata
+Comment=Startet Strata (Qwen3.8-Flash-Next) - erst aufraeumen, dann hochfahren
+Exec=/home/benjamin/podman/strata/start.sh
+Icon=utilities-terminal
+Terminal=true
+Categories=Utility;

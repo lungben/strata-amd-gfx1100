@@ -13,6 +13,7 @@ podman logs -f strata-iq3s
 podman compose stop
 
 # Konfiguration ändern: REINSTALL=1 in .env setzen, up -d, dann REINSTALL=0
+# Nach Systemstart (Desktop): ./start.sh = down + up + Health-Wait; ./start.sh --down = nur Cleanup
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
 ```
@@ -72,6 +73,11 @@ tausendfach) praktisch jeden Token: 202.000 tok/s gemessen statt realer ~1.200.
 
 **6. Tokens-pro-Wort ist hier 2,8, nicht 1,6.** Code und INI tokenisieren deutlich
 dichter als Prosa. Bei zu optimistischer Schätzung → HTTP 400 (Kontextüberschreitung).
+
+**7. `podman inspect --format '{{json .HostConfig.Devices}}'` liefert `[]`** — auch bei
+Containern mit `devices:` in compose.yaml (getestet an strata-iq3s mit `/dev/kfd`+`/dev/dri`,
+podman 4.9.3). GPU-Nutzer erkennt man über das rohe Inspect-JSON:
+`podman inspect <c> | grep -E '"/dev/(dri|kfd)"'`. So macht es `start.sh`.
 
 ---
 

@@ -81,6 +81,19 @@ Gemessen mit einem Wegwerf-Image: ohne Flag `MARKER=v1`, mit Flag `MARKER=v2`.
 
 Nach dem Neustart braucht das Laden des Modells 1–3 Minuten; der PC kann dabei kurz hängen.
 
+### Nach einem Systemstart (Desktop-Knopf)
+
+Nach einem Neustart läuft kein Container. `./start.sh` räumt erst auf (`podman compose down`)
+und fährt Strata dann hoch, bis das Modell wirklich bereit ist. Als Knopf auf dem Schreibtisch:
+
+```bash
+cp strata.desktop ~/Schreibtisch/ && chmod +x ~/Schreibtisch/strata.desktop
+```
+
+Das Skript prüft vorher, ob die NVMe mit den Modelldaten hängt und ob ein anderer Container
+die Grafikkarte belegt — beides häufige Startbrüche — und meldet das Ergebnis auch als
+Desktop-Benachrichtigung, falls das Terminal schon zu ist. `./start.sh --down` räumt nur auf.
+
 ---
 
 ## Konfiguration
