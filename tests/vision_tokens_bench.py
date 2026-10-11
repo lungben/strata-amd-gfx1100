@@ -7,7 +7,7 @@ rechtfertigen. Der Test benutzt genau die Faelle, in denen die Aufloesung
 entscheidet: kleine Schrift, dichte Tabellen, Beschriftung im Bild.
 
 Aufruf:
-  python3 vision_tokens_bench.py [base-url] [modell]
+  python3 tests/vision_tokens_bench.py [base-url] [modell]
   VISION_TOKENS im Log/Config ablesen: /health oder die Config auf /data.
 
 Jedes Bild wird nur einmal geschickt (der Server cacht Bild-Embeddings), die

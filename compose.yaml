@@ -46,7 +46,7 @@ services:
       PLE_IO: "${PLE_IO:-auto}"
 
     volumes:
-      # Standard: ./data im Repo (liegt im verschluesselten ecryptfs-Home, siehe PLAN.md §3).
+      # Standard: ./data im Repo (liegt im verschluesselten ecryptfs-Home, siehe docs/PLAN.md §3).
       # Fuer den vollen Speed STRATA_DATA_DIR auf ein ext4-Verzeichnis auf derselben
       # NVMe setzen (in .env), sonst MUSS PLE_IO=mmap gesetzt sein.
       - ${STRATA_DATA_DIR:-./data}:/data:Z

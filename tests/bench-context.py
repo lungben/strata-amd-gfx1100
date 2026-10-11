@@ -9,8 +9,8 @@ Pro Kontextgroesse zwei Anfragen:
      Decode-Zeit bei diesem Kontext. Genau die Zahl, die llama.cpp-Pages als
      "Gen tok/s bei Kontext X" fuehren.
 
-Aufruf: python3 bench-context.py [base-url] [modell] [output-tokens] [kontexte...]
-Beispiel: python3 bench-context.py http://127.0.0.1:8090 strata 400 1024 32768 65536 131072
+Aufruf: python3 tests/bench-context.py [base-url] [modell] [output-tokens] [kontexte...]
+Beispiel: python3 tests/bench-context.py http://127.0.0.1:8090 strata 400 1024 32768 65536 131072
 """
 import json
 import os

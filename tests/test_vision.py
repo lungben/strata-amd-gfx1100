@@ -12,8 +12,8 @@ Gestufte Aufgaben:
   4. Grosse Aufloesung (1024x1024) - kostet dasselbe Bild-Token-Limit?
 
 Aufruf:
-  python3 test_vision.py [base-url] [modell]
-  python3 test_vision.py http://127.0.0.1:8090 strata
+  python3 tests/test_vision.py [base-url] [modell]
+  python3 tests/test_vision.py http://127.0.0.1:8090 strata
 """
 import base64
 import io

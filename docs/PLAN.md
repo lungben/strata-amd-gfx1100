@@ -483,7 +483,7 @@ sind bei 62 GB Gesamtbedarf nicht möglich.
 | Swap | 0,7–1,3 GB | klein, aber nicht null — Pool ist am Limit |
 | Modellstart | ~3 min | „PC kann 1–3 min einfrieren" laut Doku, beobachtet |
 
-Benchmark-Werkzeug: `perf.py` (Prefill und Decode getrennt, Füllmaterial aus echten
+Benchmark-Werkzeug: `tests/perf.py` (Prefill und Decode getrennt, Füllmaterial aus echten
 Dateien, nicht aus repetitivem Text — s. 11.2).
 
 ---
@@ -514,7 +514,7 @@ ecryptfs), und der 113K-Hänger sollte verschwunden sein. Kontrolle:
 
 ```bash
 KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
-python3 perf.py http://127.0.0.1:8090 strata 65536 400
+python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400
 ```
 
 **Rückweg:** Daten zurück nach `~/podman/strata/data` und `STRATA_DATA_DIR` in der

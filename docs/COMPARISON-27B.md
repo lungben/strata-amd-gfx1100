@@ -120,7 +120,7 @@ done
 # Flash-Next (Strata muss laufen, Port 8090)
 cd ~/podman/strata
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
-python3 bench-context.py http://127.0.0.1:8090 strata 500 1024 49152 96475 120000
+python3 tests/bench-context.py http://127.0.0.1:8090 strata 500 1024 49152 96475 120000
 ```
 
 Die beiden Setups teilen sich die GPU — für einen Vergleich immer nur eines laufen lassen.

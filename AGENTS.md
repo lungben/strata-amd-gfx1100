@@ -22,11 +22,11 @@ oder `API_KEY`, **nicht** die `.env`:
 
 ```bash
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
-python3 perf.py http://127.0.0.1:8090 strata 65536 400   # Prefill/Decode getrennt
-python3 bench-context.py                                 # Kontext-Skalierung, 3 Runden, Median
-python3 test_vision.py                                   # Vision Basis
-python3 vision_tokens_hard.py                            # kleine Schrift, dichte Tabellen
-python3 vision_doc_test.py                               # A4-Worst-Case
+python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400  # Prefill/Decode getrennt
+python3 tests/bench-context.py                                # Kontext-Skalierung, 3 Runden, Median
+python3 tests/test_vision.py                                  # Vision Basis
+python3 tests/vision_tokens_hard.py                           # kleine Schrift, dichte Tabellen
+python3 tests/vision_doc_test.py                              # A4-Worst-Case
 ```
 
 `/health` antwortet **ohne** API-Key (Gate liegt danach) — gut für den Healthcheck.
@@ -55,7 +55,7 @@ Innerhalb einer gefüllten KV-Session kollabiert der 27B auf ~13 statt 71 tok/s
 **5. Füllmaterial für Prefill-Messungen muss echte Dateien sein.**
 Stratas N-Gramm/PLE-Tabelle trifft bei künstlich repetitivem Text (derselbe Satz
 tausendfach) praktisch jeden Token: 202.000 tok/s gemessen statt realer ~1.200.
-`perf.py` und `bench-context.py` nutzen deshalb Dateien aus `~/podman/llamacpp`.
+`tests/perf.py` und `tests/bench-context.py` nutzen deshalb Dateien aus `~/podman/llamacpp`.
 
 **6. Tokens-pro-Wort ist hier 2,8, nicht 1,6.** Code und INI tokenisieren deutlich
 dichter als Prosa. Bei zu optimistischer Schätzung → HTTP 400 (Kontextüberschreitung).
@@ -146,7 +146,8 @@ nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 808
 
 | Datei | Inhalt |
 |---|---|
-| `PLAN.md` | Plan, Architektur-Entscheidungen, ecryptfs-Befund, Kontext-Budget |
-| `PERFORMANCE.md` | Messwerte, Kontextmaximum, Vergleich zu llama.cpp |
-| `COMPARISON-27B.md` | Head-to-Head Flash-Next vs. 27B |
-| `VISION.md` | Bild-Token-Messung (300 vs. 500) |
+| `README.md` | Anleitung für den menschlichen Nutzer: Einrichtung, Betrieb, API, Fehlerbild |
+| `docs/PLAN.md` | Plan, Architektur-Entscheidungen, ecryptfs-Befund, Kontext-Budget |
+| `docs/PERFORMANCE.md` | Messwerte, Kontextmaximum, Vergleich zu llama.cpp |
+| `docs/COMPARISON-27B.md` | Head-to-Head Flash-Next vs. 27B |
+| `docs/VISION.md` | Bild-Token-Messung (300 vs. 500) |

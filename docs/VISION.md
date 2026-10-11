@@ -91,17 +91,17 @@ gets (several seconds more at 1,024 than at 300)"*.
 
 | Datei | Zweck |
 |---|---|
-| `test_vision.py` | Basis-Test (Form, Zählen, Text, Auflösung, WebP, Cache) |
-| `vision_tokens_bench.py` | realistische Bilder, mittlere Schwierigkeit |
-| `vision_tokens_hard.py` | kleine Schrift, dichte Tabellen, Diagramme |
-| `vision_doc_test.py` | A4-Dokument mit 7-px-Schrift (Worst Case) |
+| `tests/test_vision.py` | Basis-Test (Form, Zählen, Text, Auflösung, WebP, Cache) |
+| `tests/vision_tokens_bench.py` | realistische Bilder, mittlere Schwierigkeit |
+| `tests/vision_tokens_hard.py` | kleine Schrift, dichte Tabellen, Diagramme |
+| `tests/vision_doc_test.py` | A4-Dokument mit 7-px-Schrift (Worst Case) |
 
 Alle brauchen den API-Key:
 
 ```bash
 cd ~/podman/strata
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
-python3 vision_doc_test.py
+python3 tests/vision_doc_test.py
 ```
 
 ## Formats

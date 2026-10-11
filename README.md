@@ -1,0 +1,177 @@
+# Strata — Qwen3.8-Flash-Next auf AMD (Podman)
+
+Lokaler LLM-Server: **Qwen3.8-Flash-Next IQ3_S** mit [Strata](https://github.com/Niko1221/Strata)
+0.1.42 auf einer **AMD RX 7900 XTX** (gfx1100, HIP/ROCm). OpenAI-kompatible API auf
+**Port 8090**, 131072 Kontext, int8-KV-Cache, MTP, Bildverstehen über CPU-Encoder.
+
+Gemessene Werte auf dieser Maschine: **~64 Token/s Decode**, 500–3400 Token/s Prefill,
+Bildangaben werden zuverlässig gelesen. Details in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+
+---
+
+## Voraussetzungen
+
+| | |
+|---|---|
+| GPU | AMD RX 7900 XT/XTX (gfx1100). Andere AMD-Architektur: `GFX_ARCH` in `compose.yaml` ändern |
+| RAM | 64 GB. Der Dienst belegt dauerhaft ~51 GiB (Experten-Arena), KV-Cache in der VRAM |
+| Platte | ~90 GB auf **ext4**. Das verschlüsselte Home (ecryptfs) funktioniert nicht — siehe unten |
+| Software | Podman + podman-compose. Kein System-ROCm nötig (kommt in die venv des Images) |
+
+**Wichtig:** Strata und der llama.cpp-Server (`~/podman/llamacpp`) teilen sich dieselbe
+Grafikkarte. Es kann **immer nur einer von beiden** laufen.
+
+---
+
+## Ersteinrichtung
+
+```bash
+# 1. Datenverzeichnis auf ext4 anlegen (einmalig, NICHT im Home)
+sudo mkdir -p /var/lib/strata-data && sudo chown $USER /var/lib/strata-data
+
+# 2. Konfiguration anlegen
+cp .env.example .env
+sed -i "s|API_KEY=.*|API_KEY=$(openssl rand -hex 32)|" .env
+
+# 3. Image bauen (~5 min: 10 GB ROCm + Engine kompilieren)
+podman compose build
+
+# 4. Starten — beim ersten Start lädt der Dienst ~78 GB Modell (insgesamt ~87 GB Daten,
+#    10–15 min bei schneller Leitung)
+podman compose up -d --force-recreate
+```
+
+Bereit ist der Dienst, wenn `/health` `"loaded": true` meldet. Der Endpunkt antwortet
+schon früher mit HTTP 200 — das entscheidende Feld ist `loaded`:
+
+```bash
+curl -s http://127.0.0.1:8090/health
+# {"status": "ok", "max_context": 131072, "model": "qwen3.8-flash-next-iq3_s",
+#  "images": true, "api_key": true, "loaded": true, "service": "strata"}
+```
+
+Der Modell-Download ist im Log sichtbar:
+
+```bash
+podman logs -f strata-iq3s
+```
+
+---
+
+## Alltagsbetrieb
+
+```bash
+podman compose up -d --force-recreate   # starten
+podman compose stop                     # stoppen
+podman logs -f strata-iq3s              # Log
+podman ps --format "table {{.Names}}\t{{.Status}}"
+```
+
+`--force-recreate` ist kein Tippfehler: podman-compose startet bei Änderungen an `.env`,
+`Containerfile` oder `entrypoint.sh` **nur neu**, ohne den Container zu ersetzen. Ohne das
+Flag laufen alte Werte weiter — das ist die häufigste Ursache für „ich habe was geändert,
+und es passiert nichts".
+
+Nach dem Neustart braucht das Laden des Modells 1–3 Minuten; der PC kann dabei kurz hängen.
+
+---
+
+## Konfiguration
+
+Alles in `.env` (Vorlage und ausführliche Kommentare: `.env.example`).
+
+| Variable | Standard | Bedeutung |
+|---|---|---|
+| `API_KEY` | — | Pflicht bei LAN-Zugriff. Erzeugen: `openssl rand -hex 32` |
+| `STRATA_DATA_DIR` | `/var/lib/strata-data` | Muss auf ext4 liegen, sonst kein `O_DIRECT` |
+| `CONTEXT` | `131072` | `262144` ist möglich und getestet, kostet im mittleren Bereich den halben Prefill |
+| `MODEL` | `IQ3_S` | Auch `Q2_0`, `IQ2_XS`, `IQ3_XXS` — andere Quantisierungen brauchen anderen Download |
+| `KV` | `int8` | KV-Cache-Quantisierung: `int8`, `q4_0` oder `k8v4`. In diesem Setup nicht durchgemessen |
+| `VISION_TOKENS` | `300` | Mehr bringt messbar nichts (siehe [docs/VISION.md](docs/VISION.md)) |
+| `PLE_IO` | `auto` | `auto` wählt `direct` wenn möglich, sonst `mmap` |
+| `REINSTALL` | `0` | Nur zum Umkonfigurieren auf `1` setzen, danach wieder auf `0` |
+
+**Konfiguration ändern** (z. B. Kontext auf 262144):
+
+```bash
+sed -i 's/^CONTEXT=131072/#CONTEXT=131072/; s/^#CONTEXT=262144/CONTEXT=262144/' .env
+sed -i 's/^REINSTALL=0/REINSTALL=1/' .env
+podman compose up -d --force-recreate
+# danach REINSTALL wieder auf 0 — sonst schreibt setup.py die Config bei jedem Start neu
+```
+
+Einmal gesetzte Werte merkt sich Strata: ein **leeres** `VISION_TOKENS=` setzt **nicht**
+auf den Standard zurück. Immer explizit den gewünschten Wert hinschreiben.
+
+---
+
+## Den Dienst ansprechen
+
+```bash
+KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
+
+curl -s http://127.0.0.1:8090/v1/chat/completions \
+  -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"model": "qwen3.8-flash-next-iq3_s",
+       "messages": [{"role": "user", "content": "Hallo!"}],
+       "max_tokens": 200, "reasoning_effort": "medium"}'
+```
+
+Im LAN: `http://<rechner-ip>:8090/v1`. Jeder Client, der OpenAI-redet, funktioniert ohne
+Anpassung (Open WebUI, Continue, …). `reasoning_effort`: `none`, `low`, `medium`, `high` —
+unbekannte Werte geben 400 zurück statt still auf einen Default zu fallen.
+
+**In OpenCode** ist der Dienst bereits als Standard-Modell eingerichtet
+(`~/.config/opencode/opencode.jsonc`, Key in `~/.config/opencode/strata.key`).
+Auswahl in OpenCode: `/models` → `strata/qwen3.8-flash-next-iq3_s`.
+
+---
+
+## Messen und testen
+
+Die Skripte in `tests/` lesen den Key aus der Umgebung, nicht aus `.env` — erst exportieren.
+`perf.py` und `bench-context.py` brauchen nur die Python-Standardbibliothek, die vier
+Vision-Skripte zusätzlich **Pillow** (`python3 -m pip install pillow`).
+
+```bash
+export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
+
+python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400  # Prefill und Decode getrennt
+python3 tests/bench-context.py                               # Durchsatz über Kontextstufen
+python3 tests/test_vision.py                                 # Bildverstehen, Grundprüfung
+python3 tests/vision_tokens_hard.py                          # kleine Schrift, dichte Tabellen
+python3 tests/vision_doc_test.py                             # A4-Dokument, Worst Case
+```
+
+`tests/perf.py` und `tests/bench-context.py` benutzen echte Dateien aus `~/podman/llamacpp`
+als Füllmaterial. Künstlich wiederholter Text würde die Vorhersage-Tabelle des Modells
+treffen und viel zu hohe Werte zeigen.
+
+Vergleichsmessungen gegen llama.cpp: nur mit gestopptem Strata-Container, und llama-server
+vor **jeder** Kontextstufe neu starten (`podman restart llama-server`).
+
+---
+
+## Wenn etwas nicht läuft
+
+| Symptom | Ursache und Hilfe |
+|---|---|
+| Container startet immer wieder neu (`RestartCount` steigt) | Datenverzeichnis kann kein `O_DIRECT` → auf ext4 umziehen oder `PLE_IO=mmap` setzen. Zählen: `podman inspect strata-iq3s --format '{{.RestartCount}}'` |
+| Änderungen an `.env` zeigen keine Wirkung | `--force-recreate` vergessen |
+| Decode nur ~23 Token/s | Daten liegen auf ecryptfs, Engine läuft mit `mmap` → Daten auf ext4 legen |
+| Ab ~113k Prompt-Tokens bricht die Anfrage ab | Folgen des `mmap`-Fallbacks, siehe Zeile darüber |
+| HTTP 401 | Key vertippt, oder beim Auslagern in eine Datei ein Newline mit übernommen |
+| HTTP 400 „Kontextüberschreitung" | Prompt zu lang. Faustregel hier: 2,8 Token pro Wort (Code dichter als Prosa) |
+| llama.cpp startet nicht / OOM | Strata läuft noch — GPU ist belegt. `podman compose stop` |
+
+---
+
+## Weiterführende Dokumente
+
+| Datei | Inhalt |
+|---|---|
+| [docs/PLAN.md](docs/PLAN.md) | Architektur-Entscheidungen, ecryptfs-Befund, Kontext-Budget |
+| [docs/PERFORMANCE.md](docs/PERFORMANCE.md) | Messwerte, Kontextmaximum, Vergleich zu llama.cpp |
+| [docs/COMPARISON-27B.md](docs/COMPARISON-27B.md) | Direktvergleich Flash-Next gegen Qwen3.8-27B |
+| [docs/VISION.md](docs/VISION.md) | Bildtoken-Messung (300 gegen 500) |
+| [AGENTS.md](AGENTS.md) | Kurznotizen für Automatisierung/Agenten (Fallen, Grenzen) |

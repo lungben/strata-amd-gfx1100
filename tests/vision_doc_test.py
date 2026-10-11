@@ -5,7 +5,7 @@ Ein vollstaendiger Textblock in kleiner Schrift (wie ein gescanntes PDF) ist
 der Fall, in dem sich eine hoehere Bildaufloesung auszahlen sollte - wenn
 sie sich ueberhaupt auszahlt. Vergleicht 300 gegen 500 Bild-Token.
 
-Aufruf: python3 vision_doc_test.py [base-url] [modell]
+Aufruf: python3 tests/vision_doc_test.py [base-url] [modell]
 """
 import base64
 import io

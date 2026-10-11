@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Harte Vision-Faelle: kleine Schrift, feine Details, viele Zeilen.
 
-Der einfache Test (vision_tokens_bench.py) ist bei 300 Bild-Token gesättigt
+Der einfache Test (tests/vision_tokens_bench.py) ist bei 300 Bild-Token gesättigt
 (4/4). Dieser Test soll die Grenze finden, an der die Bildaufloesung
 entscheidet - dort zeigt sich, ob mehr Bild-Token etwas kaufen.
 
-Aufruf: python3 vision_tokens_hard.py [base-url] [modell]
+Aufruf: python3 tests/vision_tokens_hard.py [base-url] [modell]
 """
 import base64
 import io

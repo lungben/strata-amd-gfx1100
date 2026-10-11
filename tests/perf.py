@@ -13,8 +13,8 @@ Zeilen fuer bekannte N-Gramme aus - bei kuenstlichem Text (derselbe Satz
 tausendfach) trifft sie praktisch jeden Token und der Prefill sieht absurd schnell
 aus (gemessen: 202.000 Tokens/s). Echte Dateien sind die ehrliche Zahl.
 
-Aufruf:  python3 perf.py [base-url] [modell] [prompt-tokens] [output-tokens] [quellverzeichnis]
-Beispiel: python3 perf.py http://127.0.0.1:8090 strata 65536 400 ~/podman/llamacpp
+Aufruf:  python3 tests/perf.py [base-url] [modell] [prompt-tokens] [output-tokens] [quellverzeichnis]
+Beispiel: python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400 ~/podman/llamacpp
 
 Der API-Key kommt aus STRATA_API_KEY oder API_KEY in der Umgebung.
 """

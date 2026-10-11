@@ -20,7 +20,7 @@ Vergleichsbasis: `~/podman/llamacpp/performance.md` (llama.cpp, Vulkan, Unsloth-
 | Datenverzeichnis | `/var/lib/strata-data` (**ext4**, O_DIRECT möglich) |
 | KV-Cache | int8, in VRAM; Streaming aus (RAM reicht nicht: 62 GB Modell + 1,8 GB KV) |
 | MTP | Strata `--spec 4 --spec-min-p 0.5 --mtp rt` (Default des Setups) |
-| Messmethode | `perf.py` (Prefill/Decode getrennt) und `bench-context.py` (3 Runden, Median) |
+| Messmethode | `tests/perf.py` (Prefill/Decode getrennt) und `tests/bench-context.py` (3 Runden, Median) |
 
 **Füllmaterial:** echte Dateien aus `~/podman/llamacpp` (Markdown, Python, INI) — kein
 künstlich repetitiver Text. Das ist wichtig: Stratas PLE-Tabelle trifft bei Wiederholung
@@ -96,7 +96,7 @@ bei 118K ist ein **kompletter Turn-Kontext in 35 Sekunden** gelesen.
    aber Stratas Reserve ist die kleinere — 736 MB–1,3 GB Swap beobachtet.
 4. **Datenverzeichnis muss ext4 sein.** Auf ecryptfs (verschlüsseltes Home) fiel Strata
    auf `--ple-io mmap` zurück: Decode **22,9 tok/s** statt 65, und ab ~113K Prompt-Tokens
-   brach der Engine-Watchdog ab. Siehe PLAN.md §11.
+   brach der Engine-Watchdog ab. Siehe docs/PLAN.md §11.
 
 ---
 
@@ -204,8 +204,8 @@ cd ~/podman/strata
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
 
 # Prefill und Decode getrennt, kurzer und langer Kontext
-python3 perf.py http://127.0.0.1:8090 strata 65536 400
+python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400
 
 # Kontext-Skalierung, 3 Runden je Stufe (Median), ROUNDS überschreibbar
-python3 bench-context.py http://127.0.0.1:8090 strata 500 1024 49152 96475 120000
+python3 tests/bench-context.py http://127.0.0.1:8090 strata 500 1024 49152 96475 120000
 ```
