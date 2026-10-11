@@ -117,6 +117,18 @@ SIGTERM ankommt). Der PLE-I/O-Patch am Ende ist selbstheilend und idempotent.
 **Geteilte GPU mit `~/podman/llamacpp`.** Beide Dienste wollen dieselbe VRAM — immer
 nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 8081.
 
+**Anbindung an OpenCode** (`~/.config/opencode/opencode.jsonc`, Commit `fbac9e3`):
+
+- Provider `strata` → `http://127.0.0.1:8090/v1`, Modell-ID **`qwen3.8-flash-next-iq3_s`**
+  (was `/v1/models` meldet; Strata akzeptiert beliebige Namen, die echte ID ist aber sauberer).
+- API-Key kommt aus **`~/.config/opencode/strata.key`** per `{file:…}` — nicht in die
+  Config, die ist versioniert. Die Datei enthält den Key **ohne abschließenden Newline**;
+  ein Newline landet im `Authorization`-Header und ergibt 401.
+- Varianten `none`/`low`/`medium`/`high`. Strata mappt `high` **und** `xhigh` beide auf
+  `xhigh` (`serve/frontend.py:134`); unbekannte Werte sind 400, kein stiller Fallback.
+- Aus dem llama.cpp-Provider ist `qwen3.8_flash_next` entfernt — in `models.ini` bleibt
+  der Eintrag, der llama.cpp-Server kann das Modell also weiterhin laden.
+
 ---
 
 ## Dokumentation
