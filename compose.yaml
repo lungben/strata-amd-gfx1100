@@ -1,0 +1,59 @@
+services:
+  strata:
+    build:
+      context: .
+      dockerfile: Containerfile
+      args:
+        STRATA_REF: v0.1.42      # Release-Pin, nicht main (Repo bewegt sich schnell)
+        GFX_ARCH: gfx1100        # RX 7900 XT/XTX
+    image: localhost/strata:amd-gfx1100
+    container_name: strata-iq3s
+    restart: unless-stopped
+
+    devices:
+      - /dev/kfd               # ROCm/HIP
+      - /dev/dri               # Grafikkarten
+    group_add:
+      - keep-groups            # render + video (setup.py prueft die KFD-Topologie)
+    cap_add:
+      - IPC_LOCK               # wie llama-server
+    ulimits:
+      memlock:                 # gepinnter Host-Speicher fuer die CPU<->GPU-Uebergabe
+        soft: -1
+        hard: -1
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+
+    env_file:
+      - .env
+    environment:
+      MODEL: IQ3_S
+      CONTEXT: "131072"
+      KV: int8
+      VISION: cpu              # AMD: Bildencoder laeuft auf der CPU
+      HOST: 0.0.0.0
+      PORT: "8090"
+      VRAM_RESERVE_MIB: "3072" # schuetzt den Desktop-Compositor vor dem OOM-Killer (#560/#516)
+      # auto = direct, wenn das Dateisystem O_DIRECT kann, sonst mmap.
+      # Auf ecryptfs (verschluesseltes Home) MUSS mmap sein - sonst startet die Engine nicht.
+      PLE_IO: "${PLE_IO:-auto}"
+
+    volumes:
+      # Standard: ./data im Repo (liegt im verschluesselten ecryptfs-Home, siehe PLAN.md §3).
+      # Fuer den vollen Speed STRATA_DATA_DIR auf ein ext4-Verzeichnis auf derselben
+      # NVMe setzen (in .env), sonst MUSS PLE_IO=mmap gesetzt sein.
+      - ${STRATA_DATA_DIR:-./data}:/data:Z
+
+    ports:
+      - "8090:8090"            # 8080 = llama-server, 8081 = llama-embed
+
+    healthcheck:
+      # /health antwortet vor dem API-Key-Gate, daher ohne Bearer.
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:8090/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # Grosszuegig: erster Start = Download (Std) + Modell-Laden (1-3 min, PC kann kurz haengen)
+      start_period: 900s

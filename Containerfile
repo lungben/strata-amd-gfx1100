@@ -1,0 +1,55 @@
+# syntax=docker/dockerfile:1
+#
+# Strata: Qwen3.8-Flash-Next auf AMD (HIP/gfx1100, RX 7900 XTX) fuer Podman.
+# Anders als das offizielle Dockerfile (das CUDA-only ist, FROM nvidia/cuda) installiert
+# dieses Image ROCm NICHT selbst: Stratas setup.py zieht die AMD-TheRock-Wheels in die
+# eigene .venv (kein sudo) und uebernimmt damit genau den geprueften Versions-Pin.
+# Genau wie im offiziellen Dockerfile wird die Engine hier zur Build-Zeit fuer die
+# Zielarchitektur kompiliert -> erster Container-Start laedt nur noch das Modell.
+#
+# Build:  podman compose build
+# Run:    podman compose up -d
+FROM ubuntu:24.04
+
+# STRATA_EXECV=1: setup.py ersetzt sich selbst durch den Server (serve/server.py), damit
+# der Server PID 1 ist und `podman stop` sein SIGTERM an den richtigen Prozess schickt.
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 \
+    PIP_NO_CACHE_DIR=1 \
+    STRATA_EXECV=1 STRATA_DATA=/data XDG_CONFIG_HOME=/data/.config
+
+# Gepinnt, weil das Repo sich schnell bewegt (1.787 Commits, MIN_ENGINE 0.1.42).
+# Update = Tag aendern + `podman compose build`.
+ARG STRATA_REF=v0.1.42
+ARG GFX_ARCH=gfx1100
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git libatomic1 libgomp1 \
+        python3 python3-pip python3-venv unzip pciutils procps \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /opt/strata
+
+# .git bleibt drin: setup.py liest daraus die Engine-Version (source_version faellt sonst auf "0").
+RUN git clone --depth 1 --branch "$STRATA_REF" https://github.com/Niko1221/Strata.git . \
+    && chmod +x setup.sh docker-entrypoint.sh
+
+RUN python3 -m venv .venv \
+    && .venv/bin/pip install --no-cache-dir --upgrade pip \
+    && .venv/bin/pip install --no-cache-dir -r requirements.txt
+
+# ROCm (TheRock-Wheel, ~10 GB, kein sudo) + HIP-Engine fuer gfx1100 + CPU-Bildencoder.
+# Ruft dieselben setup.py-Funktionen auf, die der Host-Setup-Pfad nutzt
+# (build_engine_hip -> rocm_root -> pip install rocm[libraries,devel] + cmake --build).
+# Als Datei statt RUN <<HEREDOC, weil podman 4.9.3 keine Heredocs im Containerfile kann.
+COPY build-engine.py /tmp/build-engine.py
+RUN .venv/bin/python /tmp/build-engine.py && rm -f /tmp/build-engine.py
+
+# Nur der Build-Baum ist Ballast; engine/ + .venv (ROCm-Laufzeitbibliotheken) bleiben.
+RUN rm -rf build-hip /root/.cache
+
+COPY entrypoint.sh /opt/strata/entrypoint.sh
+RUN chmod +x /opt/strata/entrypoint.sh
+
+VOLUME ["/data"]
+EXPOSE 8090
+ENTRYPOINT ["/opt/strata/entrypoint.sh"]
