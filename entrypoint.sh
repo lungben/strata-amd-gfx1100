@@ -11,6 +11,7 @@ MODEL="${MODEL:-IQ3_S}"           # Q2_0 | IQ2_XS | IQ3_XXS | IQ3_S
 CONTEXT="${CONTEXT:-131072}"
 KV="${KV:-int8}"                  # int8 | q4_0 | k8v4
 VISION="${VISION:-cpu}"           # AMD: nur cpu (kein GPU-Encoder vorhanden)
+VISION_TOKENS="${VISION_TOKENS:-}" # leer = Geraetevorgabe (CPU 300, GPU 1024)
 HOST="${HOST:-127.0.0.1}"
 PORT="${PORT:-8090}"
 API_KEY="${API_KEY:-${STRATA_API_KEY:-}}"   # STRATA_API_KEY als Alternative akzeptiert
@@ -49,6 +50,9 @@ if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
         --no-start --no-browser
     if [ -n "$API_KEY" ]; then
         set -- "$@" --api-key "$API_KEY"
+    fi
+    if [ -n "$VISION_TOKENS" ]; then
+        set -- "$@" --vision-tokens "$VISION_TOKENS"
     fi
 
     .venv/bin/python setup.py "$@"
