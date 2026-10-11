@@ -117,10 +117,16 @@ SIGTERM ankommt). Der PLE-I/O-Patch am Ende ist selbstheilend und idempotent.
 **Geteilte GPU mit `~/podman/llamacpp`.** Beide Dienste wollen dieselbe VRAM — immer
 nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 8081.
 
-**Anbindung an OpenCode** (`~/.config/opencode/opencode.jsonc`, Commit `fbac9e3`):
+**Anbindung an OpenCode** (`~/.config/opencode/opencode.jsonc`, Commits `fbac9e3`, `50892e7`):
 
+- **Standard-Modell** ist `"model": "strata/qwen3.8-flash-next-iq3_s"` — ohne `--model` läuft
+  Strata. In der Lade-Reihenfolge schlägt dieser Key die zuletzt benutzte Auswahl.
 - Provider `strata` → `http://127.0.0.1:8090/v1`, Modell-ID **`qwen3.8-flash-next-iq3_s`**
   (was `/v1/models` meldet; Strata akzeptiert beliebige Namen, die echte ID ist aber sauberer).
+- `modalities.input` ist **explizit** auf `["text","image"]` gesetzt. Ohne Angabe entsteht aus
+  einem Custom-Provider `capabilities.input = []`; die Bildanhang-Pfade hängen dann am
+  Capability-Default statt an einer Aussage. Nach der Änderung prüfen:
+  `opencode debug config` → `providers.strata.models…capabilities`.
 - API-Key kommt aus **`~/.config/opencode/strata.key`** per `{file:…}` — nicht in die
   Config, die ist versioniert. Die Datei enthält den Key **ohne abschließenden Newline**;
   ein Newline landet im `Authorization`-Header und ergibt 401.
@@ -128,6 +134,11 @@ nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 808
   `xhigh` (`serve/frontend.py:134`); unbekannte Werte sind 400, kein stiller Fallback.
 - Aus dem llama.cpp-Provider ist `qwen3.8_flash_next` entfernt — in `models.ini` bleibt
   der Eintrag, der llama.cpp-Server kann das Modell also weiterhin laden.
+- Config-Änderungen braucht **OpenCode-Neustart** (`opencode service restart`). Verifiziert: ein
+  um 09:23 gestarteter Service hat eine später geänderte Config ignoriert und weiter das alte
+  Modell benutzt. `opencode debug config` **liest die Dateien direkt** und zeigt die neue Config
+  auch dann — als Beweis für den laufenden Service taugt es nicht. Gegenprobe ohne Neustart:
+  `opencode run --standalone` startet einen frischen Process mit frischer Config.
 
 ---
 
