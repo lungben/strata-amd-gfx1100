@@ -54,8 +54,9 @@ VISION_TOKENS=300      # Stratas CPU-Vorgabe; 1024 wäre das GPU-Maximum
 **Wichtig:** `setup.py` merkt sich einen einmal gesetzten Wert
 (`vision_tokens()`, `setup.py:4431`, „a setup run again keeps it"). Ein leeres
 `VISION_TOKENS=` stellt **nicht** auf 300 zurück — der alte Wert bleibt stehen.
-Zum Ändern immer explizit setzen, dann `REINSTALL=1`, `podman compose up -d
---force-recreate`, danach `REINSTALL=0`.
+Zum Ändern immer explizit setzen, dann `REINSTALL=1`, `podman compose up -d`, danach
+`REINSTALL=0`. (`--force-recreate` ist hier nicht nötig — `.env`-Änderungen erledigt
+podman-compose von selbst, siehe AGENTS.md, Falle 1.)
 
 Nach dem Umschalten prüfen:
 

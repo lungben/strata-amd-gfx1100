@@ -38,7 +38,7 @@ podman compose build
 
 # 4. Starten — beim ersten Start lädt der Dienst ~78 GB Modell (insgesamt ~87 GB Daten,
 #    10–15 min bei schneller Leitung)
-podman compose up -d --force-recreate
+podman compose up -d
 ```
 
 Bereit ist der Dienst, wenn `/health` `"loaded": true` meldet. Der Endpunkt antwortet
@@ -61,16 +61,23 @@ podman logs -f strata-iq3s
 ## Alltagsbetrieb
 
 ```bash
-podman compose up -d --force-recreate   # starten
+podman compose up -d                    # starten (läuft der Container schon: tut nichts)
 podman compose stop                     # stoppen
 podman logs -f strata-iq3s              # Log
 podman ps --format "table {{.Names}}\t{{.Status}}"
 ```
 
-`--force-recreate` ist kein Tippfehler: podman-compose startet bei Änderungen an `.env`,
-`Containerfile` oder `entrypoint.sh` **nur neu**, ohne den Container zu ersetzen. Ohne das
-Flag laufen alte Werte weiter — das ist die häufigste Ursache für „ich habe was geändert,
-und es passiert nichts".
+`--force-recreate` ist im Alltag **nicht** nötig. Es wird nur nach einem Image-Neubau nötig:
+podman-compose vergleicht nur seine eigene Konfiguration, nicht die Image-ID. Nach
+`podman compose build` läuft deshalb das alte Image weiter, bis das Flag gesetzt wird.
+Gemessen mit einem Wegwerf-Image: ohne Flag `MARKER=v1`, mit Flag `MARKER=v2`.
+
+| Was du geändert hast | Kommando |
+|---|---|
+| nichts — nur neu starten | `podman compose up -d` |
+| `.env` (Kontext, Modell, Vision-Tokens, Key) | `podman compose up -d`, zusätzlich `REINSTALL=1` — siehe unten |
+| `compose.yaml` | `podman compose up -d` |
+| `Containerfile` oder `entrypoint.sh` (also Image-Neubau) | `podman compose build && podman compose up -d --force-recreate` |
 
 Nach dem Neustart braucht das Laden des Modells 1–3 Minuten; der PC kann dabei kurz hängen.
 
@@ -96,9 +103,13 @@ Alles in `.env` (Vorlage und ausführliche Kommentare: `.env.example`).
 ```bash
 sed -i 's/^CONTEXT=131072/#CONTEXT=131072/; s/^#CONTEXT=262144/CONTEXT=262144/' .env
 sed -i 's/^REINSTALL=0/REINSTALL=1/' .env
-podman compose up -d --force-recreate
+podman compose up -d
 # danach REINSTALL wieder auf 0 — sonst schreibt setup.py die Config bei jedem Start neu
 ```
+
+Das `REINSTALL=1` ist hier der entscheidende Teil, nicht das Startkommando: `.env`-Änderungen
+erledigt podman-compose von selbst. Aber `setup.py` schreibt seine Config nur neu, wenn es
+umkonfiguriert wird — ohne das Flag starten die alten Werte aus `/data/config` weiter.
 
 Einmal gesetzte Werte merkt sich Strata: ein **leeres** `VISION_TOKENS=` setzt **nicht**
 auf den Standard zurück. Immer explizit den gewünschten Wert hinschreiben.
@@ -157,7 +168,7 @@ vor **jeder** Kontextstufe neu starten (`podman restart llama-server`).
 | Symptom | Ursache und Hilfe |
 |---|---|
 | Container startet immer wieder neu (`RestartCount` steigt) | Datenverzeichnis kann kein `O_DIRECT` → auf ext4 umziehen oder `PLE_IO=mmap` setzen. Zählen: `podman inspect strata-iq3s --format '{{.RestartCount}}'` |
-| Änderungen an `.env` zeigen keine Wirkung | `--force-recreate` vergessen |
+| Änderungen an `.env` zeigen keine Wirkung | `REINSTALL=1` fehlt — `setup.py` übernimmt alte Werte aus `/data/config`. Image-Neubau dagegen braucht `--force-recreate` |
 | Decode nur ~23 Token/s | Daten liegen auf ecryptfs, Engine läuft mit `mmap` → Daten auf ext4 legen |
 | Ab ~113k Prompt-Tokens bricht die Anfrage ab | Folgen des `mmap`-Fallbacks, siehe Zeile darüber |
 | HTTP 401 | Key vertippt, oder beim Auslagern in eine Datei ein Newline mit übernommen |

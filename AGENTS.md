@@ -8,11 +8,11 @@ int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) �
 ```bash
 podman compose build                      # Erstbuild ~5 min (10 GB ROCm + Engine-Compile);
                                           # Rebuilds mit Cache Sekunden. Log: build.log
-podman compose up -d --force-recreate     # ACHTUNG: --force-recreate, siehe unten
+podman compose up -d                      # Alltag. Nach Image-Neubau: --force-recreate, siehe unten
 podman logs -f strata-iq3s
 podman compose stop
 
-# Konfiguration ändern: REINSTALL=1 in .env setzen, up -d --force-recreate, dann REINSTALL=0
+# Konfiguration ändern: REINSTALL=1 in .env setzen, up -d, dann REINSTALL=0
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
 ```
@@ -35,10 +35,23 @@ python3 tests/vision_doc_test.py                              # A4-Worst-Case
 
 ## Fallen, die beim Nachmessen Zeit kosten
 
-**1. `podman compose up -d` recreated bei `.env`-Änderungen NICHT.**
-Startet nur neu, mit dem alten Container-Image bzw. alten Env-Werten. Symptom: neue
-Settings tun nicht Wirkung, Log zeigt weiter den alten Wert. Immer `--force-recreate`.
-Gilt auch, wenn nur `entrypoint.sh` oder `Containerfile` geändert wurde.
+**1. `--force-recreate` braucht man nur nach einem Image-Neubau — nicht bei `.env`.**
+Gemessen mit Wegwerf-Projekten (podman-compose 1.0.6):
+
+| Änderung | `up -d` ohne Flag |
+|---|---|
+| nichts | Container bleibt unangetastet (Start-Zeit identisch) |
+| `.env` — auch Werte nur aus `env_file:` | **recreated korrekt**, neue ID und neue Werte |
+| `compose.yaml` | **recreated korrekt** |
+| Image neu gebaut, gleicher Tag | **lässt das alte Image laufen** ← die Falle |
+
+Der Vergleich läuft über podman-composes eigenen `config-hash`, die Image-ID ist ihm egal.
+Symptom im dritten Fall: `entrypoint.sh`/`Containerfile` geändert, gebaut, gestartet — und das
+Log zeigt weiter das alte Verhalten. Nachweis: `podman inspect <name> --format '{{.Image}}'`
+gegen `podman images` vergleichen.
+
+Frühere Notiz hier („recreated bei `.env`-Änderungen NICHT") war falsch. Der Fall, der damals
+nach einem `.env`-Problem aussah (VISION_TOKENS blieb auf 500), war Fallen **2**.
 
 **2. `setup.py` merkt sich einmal gesetzte Werte** (`setup.py:4431`).
 Leeres `VISION_TOKENS=` setzt **nicht** auf den Default zurück — der alte Wert bleibt.
