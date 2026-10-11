@@ -1,0 +1,129 @@
+# AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
+
+Strata 0.1.42 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
+int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
+
+## Befehle
+
+```bash
+podman compose build                      # Erstbuild ~5 min (10 GB ROCm + Engine-Compile);
+                                          # Rebuilds mit Cache Sekunden. Log: build.log
+podman compose up -d --force-recreate     # ACHTUNG: --force-recreate, siehe unten
+podman logs -f strata-iq3s
+podman compose stop
+
+# Konfiguration ändern: REINSTALL=1 in .env setzen, up -d --force-recreate, dann REINSTALL=0
+# Werte im laufenden Container prüfen:
+python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
+```
+
+Alle Mess-/Testskripte brauchen den Key in der Umgebung — sie lesen `STRATA_API_KEY`
+oder `API_KEY`, **nicht** die `.env`:
+
+```bash
+export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
+python3 perf.py http://127.0.0.1:8090 strata 65536 400   # Prefill/Decode getrennt
+python3 bench-context.py                                 # Kontext-Skalierung, 3 Runden, Median
+python3 test_vision.py                                   # Vision Basis
+python3 vision_tokens_hard.py                            # kleine Schrift, dichte Tabellen
+python3 vision_doc_test.py                               # A4-Worst-Case
+```
+
+`/health` antwortet **ohne** API-Key (Gate liegt danach) — gut für den Healthcheck.
+
+---
+
+## Fallen, die beim Nachmessen Zeit kosten
+
+**1. `podman compose up -d` recreated bei `.env`-Änderungen NICHT.**
+Startet nur neu, mit dem alten Container-Image bzw. alten Env-Werten. Symptom: neue
+Settings tun nicht Wirkung, Log zeigt weiter den alten Wert. Immer `--force-recreate`.
+Gilt auch, wenn nur `entrypoint.sh` oder `Containerfile` geändert wurde.
+
+**2. `setup.py` merkt sich einmal gesetzte Werte** (`setup.py:4431`).
+Leeres `VISION_TOKENS=` setzt **nicht** auf den Default zurück — der alte Wert bleibt.
+Zum Zurücksetzen den Wert explizit setzen, dann `REINSTALL=1`.
+
+**3. `REINSTALL=1` nicht dauerhaft auf 1 lassen** — setup.py schreibt die Config dann
+bei *jedem* Containerstart neu.
+
+**4. Benchmarken brauchen ein frisches Modell im llama.cpp-Server.**
+Innerhalb einer gefüllten KV-Session kollabiert der 27B auf ~13 statt 71 tok/s
+(GTT-Spill bei 129 MiB VRAM-Headroom). Vor **jeder** Kontextstufe
+`podman restart llama-server`. Sonst misst man den Kollaps, nicht das Modell.
+
+**5. Füllmaterial für Prefill-Messungen muss echte Dateien sein.**
+Stratas N-Gramm/PLE-Tabelle trifft bei künstlich repetitivem Text (derselbe Satz
+tausendfach) praktisch jeden Token: 202.000 tok/s gemessen statt realer ~1.200.
+`perf.py` und `bench-context.py` nutzen deshalb Dateien aus `~/podman/llamacpp`.
+
+**6. Tokens-pro-Wort ist hier 2,8, nicht 1,6.** Code und INI tokenisieren deutlich
+dichter als Prosa. Bei zu optimistischer Schätzung → HTTP 400 (Kontextüberschreitung).
+
+---
+
+## Hardware- und Betriebsgrenzen
+
+**Datenverzeichnis muss auf ext4 liegen, nicht im ecryptfs-Home.**
+`/home/benjamin` ist ecryptfs → kein `O_DIRECT`. Stratas PLE-Reader öffnet die
+28,8-GB-Tabelle mit `O_DIRECT` **ohne Fallback** (`src/platform/direct_file.cpp:309`)
+und stirbt beim Start. `entrypoint.sh` fängt das ab (prüft O_DIRECT, setzt dann
+`--ple-io mmap`), aber mmap kostet: Decode 23 statt 65 tok/s und bei ~113k
+Prompt-Tokens bricht der Engine-Watchdog ab. Deshalb `STRATA_DATA_DIR=/var/lib/strata-data`
+in `.env` (einmalig `sudo mkdir -p /var/lib/strata-data && sudo chown $USER …`).
+
+**RAM ist die eigentliche Grenze.** IQ3_S braucht ~50,3 GB Expertenarena fest im
+RAM (~51 von 61 GiB), KV liegt in der VRAM. Es läuft **nicht neben** dem
+llama.cpp-Server (VRAM-Kollision) und nicht neben dem Embed-Server.
+
+**262144 Kontext funktioniert, kostet aber Prefill.** Der KV-Cache nimmt 1,8 GB
+mehr VRAM, wodurch der Expert-Cache von 13,59 auf 11,68 GiB schrumpft (7168 → 6152
+Experten). Bei ~96k Kontext halbiert das den Prefill (2.270 → 1.153 tok/s), bei
+kurzen Kontexten kostet es ≤3 %. Aktiv ist 131072, `262144` steht auskommentiert
+in `.env`. Umschalten ändert `--max-context`, nicht `--rope-scaling` — 262144 ist
+exakt die trainierte Länge.
+
+**Vision-Tokens:** 300 ist der Default und reicht (11/11 Testbilder bei 300 **und**
+500, inkl. A4 mit 7-px-Schrift). 500 kostet +26–34 % Kodierzeit ohne Genauigkeitsgewinn.
+
+---
+
+## Modell-Kompatibilität
+
+Strata nimmt **nicht** jede GGUF. `setup.py:1579` erlaubt nur ISTA-DASLab-GSQ-RCO
+(Q2_0, IQ2_XS, IQ3_XXS, IQ3_S) und Unsloth UD-Q4_K_XL / UD-IQ4_XS.
+Der Unsloth **UD-IQ3_XXS** im llama.cpp-Cache wird abgewiesen — `--gguf-dir`
+scheitert mit „is UD-IQ3_XXS, a GGUF Strata cannot run" (vor dem Download, in Sekunden).
+IQ3_S ist ein anderes Modellformat (2 Shards, eigener Pack), nicht austauschbar.
+
+---
+
+## Architektur-Wissenswertes
+
+**Image enthält die Engine, Volume enthält die Daten.** `/opt/strata` (Quellcode,
+`.venv` mit ROCm ~10 GB, `engine/`) liegt im Image; `/data` (Modelle, Pack, MTP,
+Config) auf der NVMe. `--strata-ref`/`STRATA_REF` pinnt den Release.
+
+**Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
+(`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
+venv — kein sudo, kein System-ROCm. `build-engine.py` ruft `setup.build_engine_hip()`
+direkt auf (analog zum offiziellen Dockerfile für CUDA). **podman 4.9.3 kann keine
+Heredocs im Containerfile** — deshalb liegt das Skript als Datei im Kontext.
+
+**`entrypoint.sh`** übersetzt Env-Variablen in setup.py-Flags, ruft beim ersten Start
+den Setup-Durchlauf und danach `exec setup.py --port …` (Server wird PID 1, damit
+SIGTERM ankommt). Der PLE-I/O-Patch am Ende ist selbstheilend und idempotent.
+
+**Geteilte GPU mit `~/podman/llamacpp`.** Beide Dienste wollen dieselbe VRAM — immer
+nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 8081.
+
+---
+
+## Dokumentation
+
+| Datei | Inhalt |
+|---|---|
+| `PLAN.md` | Plan, Architektur-Entscheidungen, ecryptfs-Befund, Kontext-Budget |
+| `PERFORMANCE.md` | Messwerte, Kontextmaximum, Vergleich zu llama.cpp |
+| `COMPARISON-27B.md` | Head-to-Head Flash-Next vs. 27B |
+| `VISION.md` | Bild-Token-Messung (300 vs. 500) |

@@ -1,9 +1,8 @@
 # Modell-, Pack- und MTP-Dateien (persistent auf NVMe, ~90 GB)
 data/
-build.log
 
 # Enthaelt das API-Key-Secret
 .env
 
-# Build-Log
+# Build-Log (1,3 MB)
 build.log
