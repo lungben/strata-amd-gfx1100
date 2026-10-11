@@ -65,6 +65,64 @@ bei 118K ist ein **kompletter Turn-Kontext in 35 Sekunden** gelesen.
 
 ---
 
+## Ergebnis 3: Praxisbetrieb (Live-Messung, nicht Benchmark)
+
+Die Benchmarks oben messen kalte Einzelläufe. Diese Zahlengruppe stammt aus dem echten
+Betrieb: **168 Anfragen einer einzigen OpenCode-Sitzung**, Kontext von 0,3k auf 97k wachsend.
+Quelle: `podman logs strata-iq3s` (`done:`-Zeilen) und `GET /metrics`.
+
+### Decode — Benchmark bestätigt, im Hochkontext leicht darüber
+
+| Kontextband (Tokens) | n | Median | min | max |
+|---|---|---|---|---|
+| 0–2.000 | 18 | 65,2 | 45,2 | 84,3 |
+| 30.000–50.000 | 37 | 68,0 | 61,6 | 80,9 |
+| 50.000–70.000 | 53 | 67,0 | 52,4 | 79,9 |
+| 70.000–90.000 | 36 | 63,2 | 51,3 | 79,2 |
+| 90.000–110.000 | 13 | 67,5 | 60,1 | 79,8 |
+
+Gesamt über 154 Anfragen mit ≥50 Output-Tokens: **Median 66,5 tok/s**, Mittel 67,1,
+p10 61,0 / p90 73,8, Spannweite 45,5–84,3. Über die Sitzung kein Abfall
+(71,9 → 65,5 tok/s, folgt nur dem Kontextwachstum).
+
+Der Benchmark sagt für denselben Kontext 58,2–59,6 tok/s voraus — die Praxis liegt
+**6–15 % darüber**. Ursache: im Betrieb arbeitet die Engine auf warmem Expert-Cache
+(86,1 % Treffer median), der Benchmark hat den Cache mit dem Riesen-Prefill teilweise verdrängt.
+
+### Prefill — die Benchmark-Zahlen treten im Betrieb praktisch nie auf
+
+Von 8,69 Mio Prompt-Tokens waren **7,95 Mio (91,4 %) bereits im KV-Cache**. Nur 8,6 %
+werden tatsächlich gelesen. Deshalb:
+
+| Blickwinkel | Wert |
+|---|---|
+| Auf die neuen Tokens gerechnet, über die ganze Sitzung | **983 tok/s** |
+| Pro Anfrage, Median | 141 tok/s |
+| Große Nachladung: 8.192 neue Tokens in 7,6 s | **1.080 tok/s** |
+| Wandzeit pro Turn (Prompt lesen) | Median **1 s**, max 77 s |
+
+Der Median von 141 tok/s pro Anfrage ist kein Defekt: Typische Turns bringen nur 20–300
+neue Tokens mit, deren Zeit von der fixen KV-Cache-Restore-Laufzeit dominiert wird
+(20 Tokens in 300 ms). Die 497–3.403 tok/s aus Ergebnis 2 gelten für **kalten** Prefill —
+im Betrieb ist die relevante Größe die Wandzeit pro Turn, und die liegt bei ~1 Sekunde.
+
+### Engine-Gesundheit während der Sitzung
+
+`--ple-io direct` aktiv (Schnellpfad, nicht der mmap-Fallback). Expert-Cache 86,1 % Treffer
+(63,8–95,7 %), PCIe-Nachladung 7–14 % der gerouteten Experten. GPU 100 % Auslastung,
+24,7 / 25,75 GiB VRAM, 57 °C, **320 W von 327 W Limit** — die Karte liegt dauerhaft am
+Power-Limit, das ist der Grund, warum 66 tok/s und nicht mehr kommt. PCIe Gen4 ×16, Pfad 4/4.
+Kein Watchdog-Timeout, keine Evacuation, keine NVMe-Reads im Decode.
+
+### Zwei Betriebsbefunde (kein Performance-Problem)
+
+1. **1× Antwort ohne Text:** die Antwort erreichte `max_tokens` *während des Denkens*.
+   Abhilfe: `reasoning_budget_tokens` setzen (im Request oder in `strata-iq3_s.json`).
+2. **2× HTTP 400:** Prompt 98.511 + `max_tokens` 32.573 > 131.072. Strata kürzt nie
+   still. Abhilfe: `"fit_max_tokens": true` in `strata-iq3_s.json` — kürzt auf den Rest.
+
+---
+
 ## Direkter Vergleich
 
 | Kennzahl | llama.cpp UD-IQ3_XXS | Strata IQ3_S | Verhältnis |

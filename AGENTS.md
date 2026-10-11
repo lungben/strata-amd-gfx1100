@@ -32,6 +32,14 @@ python3 tests/vision_doc_test.py                              # A4-Worst-Case
 
 `/health` antwortet **ohne** API-Key (Gate liegt danach) — gut für den Healthcheck.
 
+Praxis-Performance (nicht Benchmark) messen: `GET /metrics` liefert `totals` für die ganze
+Session (Prompt-/Decode-ms, `reused`) — die `requests`-Liste enthält aber nur ~12 Datensätze,
+unabhängig von `requests_kept`. Die große Stichprobe steckt in den Logs: `done: N tokens in
+T s (R tok/s)` plus `reading the prompt: A of B tokens, C s`. Die `done`-Wandzeit ist auf
+ganze Sekunden gerundet, bei <20 Output-Tokens entsteht Teilungsrauschen (1 Token / 5 s
+ergaben 1415 tok/s). Gegenprobe der laufenden Auslastung: `hardware` in `/metrics`
+(GPU-Takt, VRAM, Power, PCIe).
+
 ---
 
 ## Fallen, die beim Nachmessen Zeit kosten
