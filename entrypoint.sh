@@ -145,5 +145,109 @@ else:
     print(f"PLE-I/O: {have or 'Default'} -> {mode} (Dateisystem: {fs_note})")
 PY
 
+# --- ENGINE_ARGS: zusaetzliche Engine-Flags ---------------------------------------
+# setup.py schreibt "args" selbst und verwirft handgesetzte Flags bei einem Setup-Lauf
+# (REINSTALL=1) - zurueckgeholt werden daraus nur --expert-profile und
+# --expert-profile-save (setup.py:3926). Deshalb setzt entrypoint.sh ENGINE_ARGS bei
+# JEDEM Start in die Config: idempotent, und die .env bleibt die einzige Wahrheit.
+#
+# Bekannte Hebel (Engine --help): --kv-grow, --kv-resident N, --lookup-chain K,
+# --expert-profile-save P, --prompt-cache-tail, --conversation-cache-mib N.
+# Unbekannte Flags werden verworfen, damit ein Tippfehler den Dienst nicht
+# crash-loopen laesst (die Engine bricht bei einem unbekannten Flag sofort ab).
+if [ -n "${ENGINE_ARGS:-}" ]; then
+    .venv/bin/python - "$cfg" "$ENGINE_ARGS" <<'PY'
+import json, os, shlex, subprocess, sys
+
+path, raw = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+except (OSError, ValueError) as exc:
+    print(f"ENGINE_ARGS: Config nicht lesbar ({exc}) - uebersprungen")
+    sys.exit(0)
+
+want = shlex.split(raw)
+if not want:
+    sys.exit(0)
+
+# Gegen Tippfehler: die Flag-Namen gegen die Engine-Hilfe pruefen (nur --help, ohne
+# Grafikkarte). Laesst sich die Hilfe nicht lesen, wird ungeprueft fortgefahren.
+env = dict(os.environ)
+if cfg.get("lib_dirs"):
+    extra = ":".join(cfg["lib_dirs"])
+    env["LD_LIBRARY_PATH"] = extra + (":" + env["LD_LIBRARY_PATH"]
+                                      if env.get("LD_LIBRARY_PATH") else "")
+known = set()
+try:
+    out = subprocess.run(["/opt/strata/engine/strata", "--help"], env=env,
+                         capture_output=True, text=True, timeout=90).stdout
+    known = {t for line in out.splitlines() for t in line.split() if t.startswith("--")}
+except Exception as exc:
+    print(f"ENGINE_ARGS: Engine-Hilfe nicht lesbar ({exc}) - ohne Pruefung")
+
+if known:
+    bad = [t for t in want if t.startswith("--") and t not in known]
+    if bad:
+        print(f"ENGINE_ARGS: verworfen, die Engine kennt diese Flags nicht: {' '.join(bad)}")
+        want = [t for t in want if t not in bad]
+    if not want:
+        sys.exit(0)
+
+# Vorhandene Version derselben Flags (inkl. Wert) entfernen, damit nichts doppelt
+# steht und der Wert aus der .env gewinnt. Wer einen Flag aus der .env wieder
+# ausbaut, bekommt ihn auch aus der Config wieder raus: der vorherige Wert wird
+# in der Config gemerkt (entrypoint_engine_args) und zurueckgeschrieben. Ohne das
+# blieb der alte Wert stehen - gemessen: --expert-profile zeigte nach dem Ausbau
+# von ENGINE_ARGS weiter auf das gelernte Profil, obwohl setup.py das
+# ausgelieferte Profil geschrieben haette.
+orig = list(cfg.get("args") or [])
+prev = cfg.get("entrypoint_engine_args") or {}
+
+
+def value_of(args, flag):
+    for i, a in enumerate(args):
+        if a == flag:
+            if i + 1 < len(args) and not args[i + 1].startswith("--"):
+                return args[i + 1]
+            return None                      # Flag ohne Wert (boolean)
+    return "__absent__"
+
+
+def strip(args, names):
+    out, i = [], 0
+    while i < len(args):
+        if args[i] in names:
+            i += 2 if (i + 1 < len(args) and not args[i + 1].startswith("--")) else 1
+            continue
+        out.append(args[i])
+        i += 1
+    return out
+
+
+want_flags = [t for t in want if t.startswith("--")]
+new_prev = {}
+for f in want_flags:                          # den echten Originalwert bewahren
+    if f in prev:
+        new_prev[f] = prev[f]
+    else:
+        v = value_of(orig, f)
+        new_prev[f] = None if v == "__absent__" else v
+
+args = strip(orig, set(prev) | set(want_flags))
+restore = []
+for f, old in prev.items():                   # nicht mehr gesetzte Flags zurueck
+    if f not in want_flags and old is not None:
+        restore += [f, old]
+cfg["args"] = args + restore + want
+cfg["entrypoint_engine_args"] = new_prev
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=1)
+os.replace(tmp, path)
+print("ENGINE_ARGS gesetzt: " + " ".join(want))
+PY
+fi
+
 echo "Starte Strata: $MODEL / $CONTEXT Kontext / $KV KV / Vision $VISION -> Port $PORT"
 exec .venv/bin/python setup.py --port "$PORT" --no-browser

@@ -150,6 +150,69 @@ podman restart strata-iq3s     # danach 1–3 Minuten Ladezeit
 Netzwerk- und Sicherheits-Keys (`host`, `api_key`, `cors_origins`) sowie die Engine-Argumente
 sind bewusst nicht auf diesem Weg änderbar — die gehören in `.env`.
 
+### Engine-Flags abstimmen (`ENGINE_ARGS`)
+
+Die Engine-Argumente schreibt `setup.py` selbst. Handgesetzte Flags in der Config überleben
+ein `REINSTALL=1` **nicht** — zurückgeholt werden daraus nur `--expert-profile` und
+`--expert-profile-save` (`setup.py:3926`). Deshalb gibt es in `.env` die Variable
+`ENGINE_ARGS`: `entrypoint.sh` schreibt sie bei **jedem** Start in die Config, prüft die
+Flag-Namen gegen die Engine-Hilfe und verwirft unbekannte (ein Tippfehler kann den Dienst
+nicht crash-loopen). Im Log steht, was gesetzt wurde:
+
+```bash
+podman logs strata-iq3s 2>&1 | grep ENGINE_ARGS
+# ENGINE_ARGS gesetzt: --expert-profile-save /data/packs/iq3_s/profile-learned.bin
+```
+
+**Aktiv: `--expert-profile-save`.** Die Engine lernt während des Betriebs, welche Experten
+die Unterhaltung in der VRAM-Stufe braucht. Ohne dieses Flag ist dieses Wissen nach jedem
+Neustart weg, und der Start läuft wieder mit dem ausgelieferten Profil. Gespeichert wird
+alle 10 Minuten zwischen Anfragen und beim sauberen `podman stop`. Upstream misst für ein
+eigenes Profil das **2,5–3,1-fache** gegenüber dem ausgelieferten (256K auf einer 16-GB-Karte).
+
+Nach der ersten Speicherung **kann** `--expert-profile` auf die gelernte Datei zeigen — dann
+startet der Dienst mit der Rangfolge für diesen Rechner statt mit der allgemeinen:
+
+```bash
+ls -l /var/lib/strata-data/packs/iq3_s/profile-learned.bin   # 196 KB, wird alle 10 min aktualisiert
+ENGINE_ARGS=--expert-profile /data/packs/iq3_s/profile-learned.bin --expert-profile-save /data/packs/iq3_s/profile-learned.bin
+```
+
+**Ausprobiert, auf dieser Kiste ohne Gewinn** (Prefill 1178 gegen 1192, Decode 50,8 gegen
+51,1 tok/s). Der Experten-Cache hält 7168 von rund 12000 Experten — bei 86 % Treffern ist die
+Rangfolge nicht der Engpass. Upstreams 2,5–3,1× gelten für 16-GB-Karten bei 256K, wo der Cache
+anteilig viel kleiner ist. Auf fremdem Traffic war die Trefferquote mit gelerntem Profil sogar
+niedriger (62 % gegen 79 %), weil es sich auf das eigene Arbeitsmuster spezialisiert. Der
+Dienst startet deshalb weiter mit dem ausgelieferten Profil; die Datei wird trotzdem
+gepflegt, denn bei 262144 (nur 6152 Experten) kann die Rangfolge eher ins Gewicht fallen.
+
+**`--calibrate`** misst die vier Rechner-abhängigen Werte neu: `--pcie-frac` (Anteil der
+fehlenden Experten, die kopiert statt per CPU gerechnet werden), `--spec-min-p` (wie sicher
+der Draft-Ebene ein weiteres geratenes Token sein darf), `--pool-workers` (CPU-Threads) und
+die Cache-Anpassung. Kosten: **15–30 Minuten**, der PC ist dabei beschäftigt und der Dienst
+nicht erreichbar. Behalten wird ein Wert nur, wenn er mehr als 3 % schneller ist; das
+Ergebnis wird pro Rechner und Modell gemerkt und überlebt Updates.
+
+```bash
+# im Container, während der Dienst laeuft -> erst stoppen, dann kalibrieren
+podman stop strata-iq3s
+podman run --rm --name strata-cal --device /dev/kfd --device /dev/dri \
+    --group-add keep-groups --cap-add IPC_LOCK --ulimit memlock=-1:-1 \
+    -v /var/lib/strata-data:/data:Z --entrypoint /opt/strata/.venv/bin/python \
+    localhost/strata:amd-gfx1100 setup.py --calibrate --no-start --yes
+podman compose up -d
+```
+
+**Ausgemessen und nicht gesetzt:**
+
+| Flag | Befund auf dieser Kiste |
+|---|---|
+| `--kv-grow` | Bewirkt nichts. Bei 131072: 7168 Experten, Prefill 1177 gegen 1192 Tokens/s (Rauschen). Bei 262144: ebenfalls 6152 — exakt der Wert ohne Flag. `--expert-cache auto` bemisst an `--max-context`, unabhängig davon, wie viel KV davon erreicht wird |
+| `--expert-profile` auf das gelernte Profil | Neutral: Prefill 1178 gegen 1192, Decode 50,8 gegen 51,1 Tokens/s. Bei 7168 von rund 12000 Experten ist die Rangfolge nicht der Engpass |
+| `--conversation-cache-mib` | Strata empfiehlt das erst ab **24 GiB freiem RAM** (`AGENT_CACHE_FREE_GB`); hier sind es 8,6 GiB. Der Tipp wurde beim Setup deshalb nie gedruckt |
+| `--batch` | Braucht VRAM pro Slot — die Karte ist bei 24,4/25,75 GiB |
+| `--vram-elastic` | NVIDIA-only |
+
 ---
 
 ## Den Dienst ansprechen

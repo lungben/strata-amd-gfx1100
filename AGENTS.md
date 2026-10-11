@@ -13,6 +13,7 @@ podman logs -f strata-iq3s
 podman compose stop
 
 # Konfiguration ändern: REINSTALL=1 in .env setzen, up -d, dann REINSTALL=0
+# Engine-Flags ändern: ENGINE_ARGS in .env setzen (siehe Fallen 9), up -d
 # Nach Systemstart (Desktop): ./start.sh = down + up + Health-Wait; ./start.sh --down = nur Cleanup
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
@@ -50,17 +51,26 @@ Gemessen mit Wegwerf-Projekten (podman-compose 1.0.6):
 | Änderung | `up -d` ohne Flag |
 |---|---|
 | nichts | Container bleibt unangetastet (Start-Zeit identisch) |
-| `.env` — auch Werte nur aus `env_file:` | **recreated korrekt**, neue ID und neue Werte |
+| `.env` — Variable ist in `compose.yaml` referenziert (`environment:`) | **recreated korrekt**, neue ID und neue Werte |
+| `.env` — Variable steht **nur** in `env_file:` | **lässt den Container laufen** ← die Falle |
 | `compose.yaml` | **recreated korrekt** |
 | Image neu gebaut, gleicher Tag | **lässt das alte Image laufen** ← die Falle |
 
 Der Vergleich läuft über podman-composes eigenen `config-hash`, die Image-ID ist ihm egal.
-Symptom im dritten Fall: `entrypoint.sh`/`Containerfile` geändert, gebaut, gestartet — und das
+Der Hash deckt die **interpolierte compose-Config** ab — der Inhalt einer `env_file` gehört
+nicht dazu. Kontrolltest am 2026-10-11 (Wegwerfprojekt, alpine, Container-ID verglichen):
+Variable nur in `env_file:` → kein Recreate; dieselbe Variable zusätzlich in `environment:`
+→ Recreate. **Deshalb muss jede Variable, die einen Neustart auslösen soll, in
+`compose.yaml` unter `environment:` stehen** — `ENGINE_ARGS` ist aus diesem Grund dort
+nachgetragen worden.
+
+Symptom im letzten Fall: `entrypoint.sh`/`Containerfile` geändert, gebaut, gestartet — und das
 Log zeigt weiter das alte Verhalten. Nachweis: `podman inspect <name> --format '{{.Image}}'`
 gegen `podman images` vergleichen.
 
-Frühere Notiz hier („recreated bei `.env`-Änderungen NICHT") war falsch. Der Fall, der damals
-nach einem `.env`-Problem aussah (VISION_TOKENS blieb auf 500), war Fallen **2**.
+Frühere Notiz hier („recreated bei `.env`-Änderungen NICHT") war zu pauschal — sie stimmte
+genau für den einen Fall, der damals auffiel (`VISION_TOKENS` nur in `env_file:`, Fallen **2`).
+`CONTEXT` und `REINSTALL` sind in `compose.yaml` referenziert und recreaten zuverlässig.
 
 **2. `setup.py` merkt sich einmal gesetzte Werte** (`setup.py:4431`).
 Leeres `VISION_TOKENS=` setzt **nicht** auf den Default zurück — der alte Wert bleibt.
@@ -98,6 +108,17 @@ ohnehin erst ab dem nächsten Modell-Start. Von Hand gesetzte Keys überleben ei
 (`carry_over`, `setup.py:3875` übernimmt alles außerhalb von `SETUP_KEYS`) — **außer**
 Engine-Optionen in `args`, die werden nicht zusammengeführt.
 
+**9. Engine-Flags gehören in `ENGINE_ARGS`, nicht direkt in die Config.**
+`setup.py` schreibt `args` selbst, von Hand eingetragene Flags überleben ein `REINSTALL=1`
+nicht (zurückgeholt werden nur `--expert-profile` und `--expert-profile-save`, `setup.py:3926`).
+`entrypoint.sh` setzt deshalb die `.env`-Variable `ENGINE_ARGS` bei **jedem** Start in die
+Config: Flag-Namen gegen `strata --help` geprüft, unbekannte werden verworfen und im Log
+gemeldet (ein Tippfehler kann sonst eine Restart-Schleife bauen). Der vorherige Wert jedes Flags
+wird in `entrypoint_engine_args` gemerkt und zurückgeschrieben, wenn der Flag aus der `.env`
+verschwindet — ohne das blieb `--expert-profile` auf dem gelernten Profil stehen, obwohl
+`setup.py` wieder das ausgelieferte geschrieben hätte. Wirkt ab dem nächsten Recreate, und
+`ENGINE_ARGS` muss dafür in `compose.yaml` stehen (Fallen **1**).
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -123,6 +144,29 @@ exakt die trainierte Länge.
 
 **Vision-Tokens:** 300 ist der Default und reicht (11/11 Testbilder bei 300 **und**
 500, inkl. A4 mit 7-px-Schrift). 500 kostet +26–34 % Kodierzeit ohne Genauigkeitsgewinn.
+
+---
+
+## Durchsatz-Hebel (gemessen am 2026-10-11)
+
+A/B jeweils mit `tests/perf.py … 49152 400`; Ausgangswert Prefill **1192** / Decode **51,1** tok/s.
+
+| Hebel | Befund |
+|---|---|
+| `--kv-grow` | **keine Wirkung.** 131072: 7168 Experten, Prefill 1177. 262144: ebenfalls **6152** — exakt der Wert ohne Flag. `--expert-cache auto` bemisst an `--max-context`, nicht am erreichten Kontext. Der 262144-Nachteil lässt sich damit nicht beheben |
+| `--expert-profile` → gelerntes Profil | **neutral.** Prefill 1178, Decode 50,8. Auf fremdem Traffic sogar niedrigere Trefferquote (62 % gegen 79 %) — das Profil spezialisiert sich auf dieses Arbeitsmuster. Bei 7168 von ~12000 Experten und 86 % Hit ist die Rangfolge nicht der Engpass; upstreams 2,5–3,1× gelten für 16-GB-Karten bei 256K |
+| `--expert-profile-save` | **drin, bisher ohne messbaren Nutzen.** Kostet nichts (196 KB alle 10 min), ist aber die Voraussetzung für den Fall, dass 262144 je aktiviert wird (dann nur 6152 Experten) |
+| `--conversation-cache-mib` | **nicht machbar.** Strata will ~24 GiB freien RAM (`AGENT_CACHE_FREE_GB = 24`, `setup.py:4550`); hier sind 8,6 GiB verfügbar. Der zugehörige Setup-Tipp wurde deshalb nie gedruckt |
+| `--batch`, `--vram-elastic` | VRAM pro Slot (Karte bei 24,4/25,75 GiB) bzw. NVIDIA-only |
+
+**Offen, nicht gemessen:** `--calibrate` misst `pcie-frac`, `spec-min-p`, `pool-workers` und die
+Cache-Anpassung auf dieser Kiste (15–30 min, PC beschäftigt, behält nur >3 %, überlebt Updates).
+Im Container: `setup.py --calibrate --no-start --yes` per `--entrypoint
+/opt/strata/.venv/bin/python`. `update_installed_engine` lädt oder baut dabei nichts — der
+`hip`-Zweig vergleicht nur den `src`-Hash in `engine/BUILD.json`, und der passt zum Image-Pin.
+Decode liegt bei 296–320 W von 327 W, die Karte ist **power-limitiert** — `spec-min-p` ist
+deshalb der wahrscheinlichste Gewinn. Ebenfalls offen: `--kv-resident N` (kostet gepinnten RAM)
+und `--lookup-chain K`.
 
 ---
 

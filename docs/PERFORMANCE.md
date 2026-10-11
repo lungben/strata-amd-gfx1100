@@ -258,6 +258,49 @@ wäre es möglich (KV 5,4 GB bei 393K, 7,2 GB bei 524K — der Expert-Cache blie
 
 ---
 
+## Durchsatz-Hebel: was nichts bringt (gemessen 2026-10-11)
+
+Ausgangswert, mit `tests/perf.py … 49152 400` direkt vor den Änderungen gemessen:
+**Prefill 1192 Tokens/s** (49231 Tokens in 41,3 s), **Decode 51,1 Tokens/s** (400 Tokens in 7,8 s),
+Experten-Cache im Idle **7168 Slots / 13918 MiB**, `vram_free_mib` 2962.
+
+| Variante | Experten-Slots | Prefill | Decode |
+|---|---|---|---|
+| Ausgangszustand | 7168 | 1192 | 51,1 |
+| `--kv-grow` bei 131072 | 7168 | 1177 | 51,1 |
+| `--kv-grow` bei 262144 | **6152** (= wie ohne Flag) | — | — |
+| `--expert-profile` = gelerntes Profil | 7168 | 1178 | 50,8 |
+
+**`--kv-grow` ist damit widerlegt.** Der Flag soll dem Experten-Cache VRAM zurückgeben, solange
+der KV-Cache ihn nicht braucht. Gemessen ändert er die Cache-Größe nicht: `--expert-cache auto`
+bemisst an `--max-context`, unabhängig davon, wie viele Kontextzellen die Anfragen erreichen.
+Der in [Kontextmaximum](#kontextmaximum-262144-läuft-gemessen) dokumentierte Nachteil von 262144
+(7168 → 6152 Experten, halber Prefill bei ~96k) bleibt also auch mit dem Flag bestehen.
+
+**Das gelernte Experten-Profil ist neutral.** Die Engine lernt während des Betriebs, welche
+Experten in der VRAM-Stufe gebraucht werden (`profile-learned.bin`, 196 KB, alle 10 Minuten
+geschrieben). Mit diesem Profil zu starten bringt auf dieser Kiste nichts: der Cache hält 7168
+von rund 12000 Experten, die Trefferquote liegt bei 86 % — die Rangfolge ist nicht der Engpass.
+Auf fremdem Traffic (Benchmark-Dateien) war die Trefferquote mit gelerntem Profil sogar
+niedriger: **62 % gegen 79 %**, weil das Profil sich auf das eigene Arbeitsmuster spezialisiert.
+Upstreams Messung des 2,5–3,1-fachen gilt für 16-GB-Karten bei 256K, wo der Cache anteilig viel
+kleiner ist. `--expert-profile-save` bleibt gesetzt (kostet nichts), das ausgelieferte Profil
+bleibt der Startpunkt.
+
+**Nicht gemessen, weil es RAM oder VRAM kostet:** `--conversation-cache-mib` (Strata will dafür
+~24 GiB freien RAM, `AGENT_CACHE_FREE_GB = 24` in `setup.py:4550`; verfügbar sind 8,6 GiB),
+`--batch` (VRAM pro Slot, die Karte liegt bei 24,4/25,75 GiB), `--vram-elastic` (NVIDIA-only).
+
+**Offen und interessant: `--calibrate`.** Misst `--pcie-frac`, `--spec-min-p`, `--pool-workers`
+und die Cache-Anpassung auf dieser Kiste; behält einen Wert nur, wenn er mehr als 3 % bringt.
+Der Decode läuft bei 296–320 W von 327 W — die Karte ist **power-limitiert**, nicht
+speicherlimitiert. Jedes zusätzlich akzeptierte Draft-Token spart einen Vorwärtsschritt, deshalb
+ist `--spec-min-p` (aktuell 0,5, ein Produkt-Default) der wahrscheinlichste Gewinn.
+Ebenfalls ungetestet: `--kv-resident N` (gibt VRAM an den Experten-Cache zurück, kostet aber
+gepinnten RAM) und `--lookup-chain K`.
+
+---
+
 ## Reproduzieren
 
 ```bash
