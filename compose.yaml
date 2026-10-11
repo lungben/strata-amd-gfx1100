@@ -29,12 +29,17 @@ services:
     env_file:
       - .env
     environment:
-      MODEL: IQ3_S
-      CONTEXT: "131072"
-      KV: int8
-      VISION: cpu              # AMD: Bildencoder laeuft auf der CPU
+      # Frei per .env stellbar (siehe dort): CONTEXT bis 262144 ohne RoPE-Scaling,
+      # darueber (393216/524288) nur mit --rope-scaling, laut Setup experimental.
+      MODEL: "${MODEL:-IQ3_S}"
+      CONTEXT: "${CONTEXT:-131072}"
+      KV: "${KV:-int8}"
+      VISION: "${VISION:-cpu}"    # AMD: Bildencoder laeuft auf der CPU
       HOST: 0.0.0.0
       PORT: "8090"
+      # REINSTALL=1 laesst setup.py die Konfiguration neu schreiben (Kontext, KV,
+      # API-Key), ohne die Modelldateien neu zu laden. Einmalig beim Umstellen.
+      REINSTALL: "${REINSTALL:-0}"
       VRAM_RESERVE_MIB: "3072" # schuetzt den Desktop-Compositor vor dem OOM-Killer (#560/#516)
       # auto = direct, wenn das Dateisystem O_DIRECT kann, sonst mmap.
       # Auf ecryptfs (verschluesseltes Home) MUSS mmap sein - sonst startet die Engine nicht.

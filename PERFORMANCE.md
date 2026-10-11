@@ -122,6 +122,81 @@ Strata ist der Spezialist für *ein* großes Modell mit großem Kontext.
 
 ---
 
+---
+
+## Kontextmaximum: 262144 läuft (gemessen)
+
+**Setup empfiehlt 128K, weil seine RAM-Regel den KV-Cache gegen RAM rechnet**
+(`setup.py:3678`: `arena_gb + ctx × 13 × 1056 B + 24 GB` → bei 262K: ~78 GB > 62 GB).
+Die Regel modelt den KV-Cache auf der RAM-Seite; auf dieser Maschine liegt er in der
+VRAM (`KV streaming off`). Setup hält den Wert trotzdem — mit Warnung, wie sie auch
+hier erschien:
+
+> `[!] 256K with IQ3_S needs ~78 GB of RAM by setup's estimate … Kept as you chose: it may be slower or run out of RAM under load. 128K is the recommended size.`
+
+**Empirisch: 262144 startet, lädt und antwortet — ohne OOM, ohne Fehler.**
+`restarts=0`, `health=healthy`, Engine-Start mit `--max-context 262144`, **ohne**
+`--rope-scaling` (262144 ist exakt die trainierte Länge des Modells).
+
+### Was die doppelte Kontextlänge kostet
+
+| Konfiguration | Expert-Cache in VRAM | KV in VRAM |
+|---|---|---|
+| `--max-context 131072` | 7168 Experten = **13,59 GiB** | 1,80 GB (131.072 × 13,7 KB) |
+| `--max-context 262144` | 6152 Experten = **11,68 GiB** | 3,60 GB (262.144 × 13,7 KB) |
+
+Der KV-Cache nimmt die 1,8 GB zusätzlich aus dem VRAM-Budget, und **weniger Experten
+passen in den Cache** — das ist der eigentliche Preis, nicht der RAM.
+
+### Messwerte bei `--max-context 262144`
+
+| Kontext (gefüllt) | Prefill | Decode (Median) |
+|---|---|---|
+| 1.001 | 482 tok/s | 62,2 tok/s |
+| 96.475 | 1.153 tok/s (83,6 s) | 54,4 tok/s |
+| 192.889 | 1.760 tok/s (109,6 s) | 51,6 tok/s |
+| **245.946** | **3.374 tok/s (72,9 s)** | **44,6 tok/s** |
+
+Speicher im Betrieb: 52 GiB resident, ~9,8 GiB verfügbar, 1,0 GB Swap, VRAM 23.102/24.560 MB.
+
+### Vergleich 131072 vs. 262144
+
+| Kontext | Prefill @131.072 | Prefill @262.144 | Decode @131.072 | Decode @262.144 |
+|---|---|---|---|---|
+| ~1K | 497 tok/s | 482 tok/s (−3 %) | 63,9 tok/s | 62,2 tok/s (−3 %) |
+| ~96K | 2.270 tok/s | 1.153 tok/s (**−49 %**) | 58,2 tok/s | 54,4 tok/s (−7 %) |
+| ~118–193K | 3.403 tok/s | 1.760 tok/s (−48 %) | 59,6 tok/s | 51,6 tok/s (−13 %) |
+
+**Lesart:** Bei kurzen Kontexten sind beide Konfigurationen praktisch gleich (≤3 %).
+Der Unterschied entsteht im mittleren Bereich (~100K), wo die kleinere Expert-Cache
+bei 262.144 **den Prefill etwa halbiert**. Wer dauerhaft >100K-Kontexte verarbeitet,
+zahlt das; wer selten über 64K kommt, zahlt fast nichts und bekommt die doppelte
+Kontextlänge als Reserve.
+
+### Umstellen
+
+```bash
+cd ~/podman/strata
+# .env: CONTEXT=262144 (aktuell aktiv), REINSTALL=1 war nur zum Umschreiben noetig
+sed -i 's/^CONTEXT=262144/CONTEXT=131072/;s/^REINSTALL=1/REINSTALL=0/' .env
+podman compose up -d
+```
+
+`REINSTALL=1` lässt setup.py die Konfiguration neu schreiben — **ohne** die 84 GB
+Modelldateien erneut zu laden (~1 min statt ~15 min). Danach `REINSTALL` wieder auf 0
+setzen, sonst schreibt setup.py bei jedem Start neu.
+
+### Jenseits von 262144
+
+Strata kennt `--context 393216` und `524288`, beide **außerhalb der trainierten Länge**
+(262.144). Setup ergänzt dann automatisch `--rope-scaling yarn` (Standard) — die
+Rotary-Winkel werden extrapoliert. Setup markiert das als *experimental*, und die
+Positionen waren nie trainiert, die Antwortqualität kann also leiden. Speicherlich
+wäre es möglich (KV 5,4 GB bei 393K, 7,2 GB bei 524K — der Expert-Cache bliebe bei
+~9–10 GiB), aber es ist der Bereich, in dem Strata selbst keine Empfehlung gibt.
+
+---
+
 ## Reproduzieren
 
 ```bash
