@@ -59,6 +59,20 @@ if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
     cp -f "/opt/strata/strata-$tag.json" "$cfg"
 fi
 
+# --- Config-Rettung -----------------------------------------------------------------
+# Der Server startet mit --config /opt/strata/strata-<tag>.json, einem Symlink auf die
+# Volume-Kopie. Schreibt Strata selbst in diese Datei (GET/POST /config, oder von Hand
+# im Container), ersetzt der Schreibvorgang (Temp-Datei + rename) den Symlink durch eine
+# echte Datei im Image-Layer - die Aenderung ist beim naechsten Recreate verloren.
+# Gemessen: POST /config {"fit_max_tokens": true} meldet "changed", die Volume-Kopie bleibt
+# unveraendert. Deshalb zurueck ins Volume holen, bevor der Symlink hergestellt wird.
+# Das Zeitstempel-Kriterium laesst einen bewusst in der Volume-Kopie geaenderten Wert gewinnen.
+img="/opt/strata/strata-$tag.json"
+if [ -f "$img" ] && [ ! -L "$img" ] && [ "$img" -nt "$cfg" ]; then
+    echo "Config-Aenderung aus dem laufenden Betrieb zurueck ins Volume uebernommen."
+    cp -f "$img" "$cfg"
+fi
+
 ln -sfn "$cfg" "/opt/strata/strata-$tag.json"
 
 # --- PLE-I/O-Patch ----------------------------------------------------------------

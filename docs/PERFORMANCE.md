@@ -120,6 +120,9 @@ Kein Watchdog-Timeout, keine Evacuation, keine NVMe-Reads im Decode.
    Abhilfe: `reasoning_budget_tokens` setzen (im Request oder in `strata-iq3_s.json`).
 2. **2× HTTP 400:** Prompt 98.511 + `max_tokens` 32.573 > 131.072. Strata kürzt nie
    still. Abhilfe: `"fit_max_tokens": true` in `strata-iq3_s.json` — kürzt auf den Rest.
+   **Umgesetzt** (11.10.): über `POST /config` gesetzt, Container neu gestartet. Nachweis:
+   Request mit `max_tokens=200000` bei 21 Prompt-Tokens antwortet jetzt mit HTTP 200 und
+   `finish_reason: stop` statt 400.
 
 ---
 

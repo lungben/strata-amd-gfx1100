@@ -127,6 +127,29 @@ umkonfiguriert wird — ohne das Flag starten die alten Werte aus `/data/config`
 Einmal gesetzte Werte merkt sich Strata: ein **leeres** `VISION_TOKENS=` setzt **nicht**
 auf den Standard zurück. Immer explizit den gewünschten Wert hinschreiben.
 
+### Laufende Anfragen ohne Umkonfiguration anpassen
+
+Ein Teil der Einstellungen liegt nicht in `.env`, sondern in Stratas Laufzeit-Config
+(`/data/config/strata-iq3_s.json`) und lässt sich über den Dienst selbst lesen und schreiben:
+
+```bash
+curl -s -H "Authorization: Bearer $API_KEY" http://127.0.0.1:8090/config | python3 -m json.tool
+curl -s -X POST -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" \
+     -d '{"set": {"fit_max_tokens": true}}' http://127.0.0.1:8090/config
+```
+
+Dazu gehören `fit_max_tokens` (ein zu großes `max_tokens` kürzen statt mit 400 ablehnen —
+hier aktiviert), `reasoning_budget_tokens` (Denkbudget jeder Anfrage), `sampling.*`
+(Standardwerte für Anfragen ohne Sampling-Angabe) oder `idle_unload_s`. **Wirksam wird
+jede Änderung erst ab dem nächsten Modell-Start**, die Antwort sagt das:
+
+```bash
+podman restart strata-iq3s     # danach 1–3 Minuten Ladezeit
+```
+
+Netzwerk- und Sicherheits-Keys (`host`, `api_key`, `cors_origins`) sowie die Engine-Argumente
+sind bewusst nicht auf diesem Weg änderbar — die gehören in `.env`.
+
 ---
 
 ## Den Dienst ansprechen
@@ -185,7 +208,8 @@ vor **jeder** Kontextstufe neu starten (`podman restart llama-server`).
 | Decode nur ~23 Token/s | Daten liegen auf ecryptfs, Engine läuft mit `mmap` → Daten auf ext4 legen |
 | Ab ~113k Prompt-Tokens bricht die Anfrage ab | Folgen des `mmap`-Fallbacks, siehe Zeile darüber |
 | HTTP 401 | Key vertippt, oder beim Auslagern in eine Datei ein Newline mit übernommen |
-| HTTP 400 „Kontextüberschreitung" | Prompt zu lang. Faustregel hier: 2,8 Token pro Wort (Code dichter als Prosa) |
+| HTTP 400 „Kontextüberschreitung" | Prompt zu lang. Faustregel hier: 2,8 Token pro Wort (Code dichter als Prosa). `max_tokens` allein ist seit aktiviertem `fit_max_tokens` kein Grund mehr für 400 |
+| Änderung über `POST /config` war nach einem Recreate weg | Der Schreibvorgang ersetzt den Symlink `/opt/strata/strata-<modell>.json` durch eine echte Datei im Image-Layer. `entrypoint.sh` holt sie beim nächsten Start ins Volume zurück |
 | llama.cpp startet nicht / OOM | Strata läuft noch — GPU ist belegt. `podman compose stop` |
 
 ---

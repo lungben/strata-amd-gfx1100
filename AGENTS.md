@@ -87,6 +87,17 @@ Containern mit `devices:` in compose.yaml (getestet an strata-iq3s mit `/dev/kfd
 podman 4.9.3). GPU-Nutzer erkennt man über das rohe Inspect-JSON:
 `podman inspect <c> | grep -E '"/dev/(dri|kfd)"'`. So macht es `start.sh`.
 
+**8. `POST /config` schreibt in den Image-Layer, nicht ins Volume.**
+Der Server läuft mit `--config /opt/strata/strata-<tag>.json`, einem Symlink auf die
+Volume-Kopie (`entrypoint.sh:76`). Stratas Schreibvorgang (Temp-Datei + rename) ersetzt den
+Symlink durch eine **echte Datei im Image**. Tückisch: `GET /config` zeigt den neuen Wert und
+der POST meldet `"changed": [...]` — die Volume-Kopie bleibt aber unverändert, und nach einem
+Recreate ist die Änderung weg. `entrypoint.sh` holt sie deshalb vor dem Symlink ins Volume
+zurück, nur wenn die Image-Datei jünger ist (vier Fälle durchgetestet). Jede Änderung wirkt
+ohnehin erst ab dem nächsten Modell-Start. Von Hand gesetzte Keys überleben einen Setup-Lauf
+(`carry_over`, `setup.py:3875` übernimmt alles außerhalb von `SETUP_KEYS`) — **außer**
+Engine-Optionen in `args`, die werden nicht zusammengeführt.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
