@@ -1,0 +1,136 @@
+# Performance — Strata IQ3_S auf RX 7900 XTX (Podman)
+
+Vergleichsbasis: `~/podman/llamacpp/performance.md` (llama.cpp, Vulkan, Unsloth-Fork-Prebuilt
+`b10840-mix-d5c17a0`, `qwen3.8_flash_next`, UD-IQ3_XXS + MTP-Head Q4_K_M draft-2).
+
+**Stand: 2026-10-11** · Engine 0.1.42 (HIP, gfx1100, aus dem Image gebaut) · Strata v0.1.42
+· Kontext 131072 · KV int8 (in VRAM, KV-Streaming aus) · `--spec 4 --spec-min-p 0.5 --mtp`
+· `--expert-cache auto` (7168 Experten, 13,59 GiB VRAM) · `--ple-io direct`
+
+---
+
+## Test-Bedingungen
+
+| Parameter | Wert |
+|---|---|
+| GPU | AMD Radeon RX 7900 XTX (24.560 MB nutzbar), GPU-Busy während Decode **99 %** |
+| CPU | Ryzen 7 7800X3D, ~59 % Auslastung während Decode (≈ 4,7 von 8 Kernen) |
+| RAM | 64 GB — Strata nutzt ~51 GiB resident (Expertenarena 50,3 GB) |
+| Backend | HIP (ROCm 7.10.0a20251120 aus Stratas TheRock-Installation), gfx1100 |
+| Datenverzeichnis | `/var/lib/strata-data` (**ext4**, O_DIRECT möglich) |
+| KV-Cache | int8, in VRAM; Streaming aus (RAM reicht nicht: 62 GB Modell + 1,8 GB KV) |
+| MTP | Strata `--spec 4 --spec-min-p 0.5 --mtp rt` (Default des Setups) |
+| Messmethode | `perf.py` (Prefill/Decode getrennt) und `bench-context.py` (3 Runden, Median) |
+
+**Füllmaterial:** echte Dateien aus `~/podman/llamacpp` (Markdown, Python, INI) — kein
+künstlich repetitiver Text. Das ist wichtig: Stratas PLE-Tabelle trifft bei Wiederholung
+praktisch jeden Token, was den Prefill um Faktor 60 schöngeredet (202.000 tok/s gemessen).
+
+---
+
+## Ergebnis 1: Decode (Antwort-Generierung)
+
+3 Runden je Kontextgröße, 500 Output-Tokens, Median. Der Prompt liegt in der zweiten
+Anfrage im Engine-Cache, die Zeit ist also echte Decode-Zeit bei gefülltem Kontext.
+
+| Kontext (Tokens) | Prefill | Decode (3 Runden) | Median |
+|---|---|---|---|
+| 1.001 | 2,0 s (497 tok/s) | 52,4 / 63,9 / 64,6 | **63,9 tok/s** |
+| 49.281 | 42,7 s (1.154 tok/s) | 52,9 / 61,1 / 62,6 | **61,1 tok/s** |
+| 94.594 | 41,7 s (2.270 tok/s) | 24,2 / 58,2 / 59,8 | **58,2 tok/s** |
+| 117.599 | 34,6 s (3.403 tok/s) | 40,5 / 59,6 / 60,1 | **59,6 tok/s** |
+
+Längere Einzelläufe: **65,1 tok/s** (1.904 Tokens) und **67,4 tok/s** (1.500 Tokens).
+
+**Decode ist über den ganzen Kontext nahezu flach: 63,9 → 59,6 tok/s (−7 % von 1K auf 118K).**
+Die erste Runde nach einem Prefill ist jeweils langsamer (24–40 statt 58–64) — der Prefill
+verdrängt Teile des Expert-Caches, der Median fängt das ab.
+
+---
+
+## Ergebnis 2: Prefill (Kontext lesen)
+
+| Kontext | Strata (gemessen) | llama.cpp (performance.md) | Faktor |
+|---|---|---|---|
+| ~1.000 Tokens | 497 tok/s | ~19 tok/s (warm) | **26×** |
+| ~49.000 Tokens | 1.154 tok/s | — | — |
+| ~95.000 Tokens | 2.270 tok/s | — | — |
+| ~118.000 Tokens | 3.403 tok/s | — | — |
+
+Der Prefill skaliert bei Strata mit der Kontextgröße (größere Chunks amortisieren besser);
+bei 118K ist ein **kompletter Turn-Kontext in 35 Sekunden** gelesen.
+
+**Praktische Folge:** Ein 64K-Kontext, der über llama.cpp gelesen würde, braucht dort
+**~56 Minuten** allein für das Einlesen (64.000 / 19 tok/s). Bei Strata: **~42 Sekunden**.
+
+---
+
+## Direkter Vergleich
+
+| Kennzahl | llama.cpp UD-IQ3_XXS | Strata IQ3_S | Verhältnis |
+|---|---|---|---|
+| **Decode @ ~1k** | 24,5 tok/s | **63,9 tok/s** | **2,6×** |
+| **Decode @ Kontext 131K–141K** | 22,8 tok/s (ctx 141312, ~1k Prompt) | **59,6 tok/s** (117.599 Tokens *gefüllt*) | **2,6×** |
+| **Prefill** | ~19 tok/s | **497–3.403 tok/s** | **26–179×** |
+| GPU-Auslastung (Decode) | 45–50 % | **99 %** | — |
+| CPU-Zeit pro Token | 488 ms (6,5/8 Kerne) | ~59 % Systemlast | — |
+| NVMe-Reads (Decode) | ~0 MiB/s | **0 MB/s** | — |
+| Vision | mmproj im RAM | CPU-Encoder, aktiv | — |
+| Kontext (getestet) | 141.312 | **131.072** | −7 % |
+| Modell-Quant | UD-IQ3_XXS (3-bit, Unsloth Dynamic) | **GSQ-RCO IQ3_S (3,5-bit)** | Strata *besser* |
+| RAM-Bedarf | mmap/Page-Cache, flexibel | **~51 GiB resident**, nicht evictbar | Strata *hungriger* |
+| MoE-Layout | 35 von 48 Layern CPU (Latenz-bound) | GPU 99 % busy, CPU-GPU-Overlap | — |
+
+### Ehrliche Einschränkungen
+
+1. **Unterschiedliche Modelldateien.** Strata nutzt GSQ-RCO IQ3_S (3,5-bit, laut Strata
+   BF16-nah), llama.cpp Unsloth UD-IQ3_XXS (3-bit). Strata hat also die *teurere* Quant
+   und ist trotzdem 2,6× schneller — der Engine-Vorteil ist also größer als die
+   Rohzahlen zeigen.
+2. **llama.cpp bei gefülltem Langkontext nie gemessen.** Die 22,8 tok/s dort stammen aus
+   `ctx-size = 141312` mit ~1k Prompt. Eine ehrlich gefüllte Messung wäre bei
+   19 tok/s Prefill ≈ 1 Stunde Prefill — praktisch nicht durchführbar. Die 2,6× beim
+   Langkontext-Vergleich sind daher gegen einen *kurzen* llama.cpp-Kontext gerechnet.
+3. **Speicher ist der Preis.** Strata kopiert die Expertenarena (50,3 GB) fest in den RAM;
+   llama.cpp mappt sie und lässt den Page-Cache evicten. Auf 64 GB ist beides knapp,
+   aber Stratas Reserve ist die kleinere — 736 MB–1,3 GB Swap beobachtet.
+4. **Datenverzeichnis muss ext4 sein.** Auf ecryptfs (verschlüsseltes Home) fiel Strata
+   auf `--ple-io mmap` zurück: Decode **22,9 tok/s** statt 65, und ab ~113K Prompt-Tokens
+   brach der Engine-Watchdog ab. Siehe PLAN.md §11.
+
+---
+
+## Was ist wofür besser — Fazit
+
+**Ja, Strata ist signifikant besser, aber nicht aus den Gründen, die man zuerst vermutet:**
+
+- **Decode:** 2,6× schneller (65 statt 24,5 tok/s) — und das bei *besserer* Quantisierung.
+  Der Grund ist nicht die Quantisierung, sondern dass die Pipeline nicht mehr
+  latency-bound ist: llama.cpp kam mit 48 Layer CPU↔GPU-Handoffs und 488 ms CPU-Zeit pro
+  Token nicht über 45 % GPU-Auslastung hinaus, Strata hält die GPU bei 99 %.
+- **Prefill: der eigentliche Unterschied.** 26–179× schneller. Das verändert nicht die
+  Benchmark-Zahl, sondern die Nutzbarkeit: Mit llama.cpp ist ein 64K-Agentenkontext
+  eine knappe Stunde Lesezeit, mit Strata 42 Sekunden.
+- **Kontext-Skalierung:** Strata verliert von 1K auf 118K nur 7 % Decode, weil KV int8
+  in der VRAM bleibt und die Aufmerksamkeit des Hybridmodells (12 QSA-Layer) begrenzt
+  ist. Wo llama.cpp ein cf4_0-KV braucht, um 262K zu passen, bleibt Strata bei int8/131K.
+
+**Nicht besser:** Speicher-Ökonomie. Strata ist mit ~51 GiB festem RAM-Bedarf weniger
+flexibel; ein zweites Modell parallel (z. B. der Embedding-Server) ist mit Strata nicht
+möglich. Für den Router-Betrieb mit fünf Modellen bleibt llama.cpp die bessere Wahl —
+Strata ist der Spezialist für *ein* großes Modell mit großem Kontext.
+
+---
+
+## Reproduzieren
+
+```bash
+cd ~/podman/strata
+export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
+
+# Prefill und Decode getrennt, kurzer und langer Kontext
+python3 perf.py http://127.0.0.1:8090 strata 65536 400
+
+# Kontext-Skalierung, 3 Runden je Stufe (Median), ROUNDS überschreibbar
+python3 bench-context.py http://127.0.0.1:8090 strata 500 1024 49152 96475 120000
+```

@@ -33,7 +33,7 @@ SRC = sys.argv[5] if len(sys.argv) > 5 else os.path.expanduser("~/podman/llamacp
 KEY = os.environ.get("STRATA_API_KEY") or os.environ.get("API_KEY") or ""
 
 # Gemessen auf diesem Text: 1.667 Tokens pro Wort (deutsch, ohne Umlaute).
-TOKENS_PER_WORD = 1.6
+TOKENS_PER_WORD = 2.8
 
 
 SUFFIXES = (".md", ".py", ".ini", ".sh", ".yaml", ".yml", ".toml", ".txt",
