@@ -180,14 +180,36 @@ if cfg.get("lib_dirs"):
                                       if env.get("LD_LIBRARY_PATH") else "")
 known = set()
 try:
-    out = subprocess.run(["/opt/strata/engine/strata", "--help"], env=env,
-                         capture_output=True, text=True, timeout=90).stdout
-    known = {t for line in out.splitlines() for t in line.split() if t.startswith("--")}
+    # Die Engine schreibt ihre Hilfe auf STDERR, nicht auf STDOUT (gemessen:
+    # --help -> 0 Zeilen stdout, 241 Zeilen stderr). Nur stdout gelesen haette
+    # `known` leer gelassen, und die Pruefung unten waer ein Blindgaenger gewesen.
+    proc = subprocess.run(["/opt/strata/engine/strata", "--help"], env=env,
+                          capture_output=True, text=True, timeout=90)
+    known = {t for line in (proc.stdout + proc.stderr).splitlines()
+             for t in line.split() if t.startswith("--")}
 except Exception as exc:
     print(f"ENGINE_ARGS: Engine-Hilfe nicht lesbar ({exc}) - ohne Pruefung")
 
-if known:
-    bad = [t for t in want if t.startswith("--") and t not in known]
+# Die Hilfe ist nicht vollstaendig: --pcie-frac und --adapt-every/-swaps/-decay stehen
+# nicht darin, obwohl die Kalibrierung sie schreibt und die Engine sie annimmt (gemessen
+# 2026-10-11: "tuned for this PC: --pcie-frac 0.35, ... --adapt-decay 0.97"). Erlaubt
+# sind deshalb auch Flags, die die Kalibrierung fuer diesen Rechner gemessen hat
+# (settings.json, bei XDG_CONFIG_HOME=/data/.config also im Volume) und solche, die
+# bereits in args stehen.
+allowed = set(known)
+for p in [os.path.join(os.environ.get("XDG_CONFIG_HOME") or
+                       os.path.join(os.path.expanduser("~"), ".config"),
+                       "strata", "settings.json")]:
+    try:
+        with open(p, encoding="utf-8") as f:
+            for rec in (json.load(f).get("calibration") or {}).values():
+                allowed |= set(rec.get("settings") or {})
+    except (OSError, ValueError):
+        pass
+allowed |= {a for a in (cfg.get("args") or []) if a.startswith("--")}
+
+if allowed:
+    bad = [t for t in want if t.startswith("--") and t not in allowed]
     if bad:
         print(f"ENGINE_ARGS: verworfen, die Engine kennt diese Flags nicht: {' '.join(bad)}")
         want = [t for t in want if t not in bad]
@@ -247,6 +269,37 @@ with open(tmp, "w", encoding="utf-8") as f:
 os.replace(tmp, path)
 print("ENGINE_ARGS gesetzt: " + " ".join(want))
 PY
+fi
+
+# --- Kalibrierung (CALIBRATE=1) ----------------------------------------------------
+# setup.py --calibrate misst pcie-frac, spec-min-p, pool-workers und die Cache-Anpassung
+# auf dieser Karte und schreibt sie in args. 15-30 min, der Dienst ist in der Zeit nicht
+# erreichbar. Gemessen am 2026-10-11: --pcie-frac 0.35, --spec-min-p 0.70,
+# --adapt-every 1, --adapt-swaps 80, --adapt-decay 0.97, 75,4 -> 81,7 tok/s.
+#
+# Zwingend HIER und nicht in einem Wegwerf-Container: der Symlink oben muss existieren.
+# Ohne /opt/strata/strata-<tag>.json findet installed_configs() keine Installation, und
+# setup.py faellt in den kompletten Setup-Durchlauf zurueck. Gemessen: ein Wegwerf-Container
+# mit --calibrate --no-start --yes hat statt zu kalibrieren IQ3_XXS heruntergeladen
+# (47 GB) und ein zweites Modell installiert.
+#
+# Die Messung landet an zwei Orten, und nur einer davon ist dauerhaft:
+#   settings.json  -> XDG_CONFIG_HOME=/data/.config (steht im Image), also im Volume.
+#   args der Config-> write_config() (setup.py:4186, Temp + rename) ersetzt den Symlink
+#                    durch eine echte Datei im Image-Layer DIESES Containers. Die
+#                    Config-Rettung oben laeuft VOR der Kalibrierung und greift hier nicht,
+#                    und ein Recreate wirft den Layer weg - gemessen: nach dem zweiten
+#                    Recreate waren die gemessenen Werte spurlos aus der Config verschwunden.
+# Deshalb hier direkt zurueck ins Volume, bevor der Server startet.
+if [ "${CALIBRATE:-0}" = "1" ]; then
+    echo "Kalibriere fuer diese Kiste (15-30 min, der Server laeuft erst danach hoch) ..."
+    .venv/bin/python setup.py --calibrate --no-start --yes \
+        || echo "Kalibrierung fehlgeschlagen - der Server startet mit den bisherigen Werten."
+    if [ -f "$img" ] && [ ! -L "$img" ]; then
+        cp -f "$img" "$cfg"
+        ln -sfn "$cfg" "$img"
+        echo "Kalibrierung ins Volume uebernommen: $cfg"
+    fi
 fi
 
 echo "Starte Strata: $MODEL / $CONTEXT Kontext / $KV KV / Vision $VISION -> Port $PORT"

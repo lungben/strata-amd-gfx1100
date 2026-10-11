@@ -46,6 +46,9 @@ Längere Einzelläufe: **65,1 tok/s** (1.904 Tokens) und **67,4 tok/s** (1.500 T
 Die erste Runde nach einem Prefill ist jeweils langsamer (24–40 statt 58–64) — der Prefill
 verdrängt Teile des Expert-Caches, der Median fängt das ab.
 
+*Nach der [Kalibrierung](#kalibrierung-calibrate-auf-dieser-kiste-gemessen-2026-10-11) vom
+2026-10-11 liegt diese Messlatte bei 68,2 / 63,4 / 60,3 / 60,6 tok/s.*
+
 ---
 
 ## Ergebnis 2: Prefill (Kontext lesen)
@@ -291,13 +294,52 @@ bleibt der Startpunkt.
 ~24 GiB freien RAM, `AGENT_CACHE_FREE_GB = 24` in `setup.py:4550`; verfügbar sind 8,6 GiB),
 `--batch` (VRAM pro Slot, die Karte liegt bei 24,4/25,75 GiB), `--vram-elastic` (NVIDIA-only).
 
-**Offen und interessant: `--calibrate`.** Misst `--pcie-frac`, `--spec-min-p`, `--pool-workers`
-und die Cache-Anpassung auf dieser Kiste; behält einen Wert nur, wenn er mehr als 3 % bringt.
-Der Decode läuft bei 296–320 W von 327 W — die Karte ist **power-limitiert**, nicht
-speicherlimitiert. Jedes zusätzlich akzeptierte Draft-Token spart einen Vorwärtsschritt, deshalb
-ist `--spec-min-p` (aktuell 0,5, ein Produkt-Default) der wahrscheinlichste Gewinn.
-Ebenfalls ungetestet: `--kv-resident N` (gibt VRAM an den Experten-Cache zurück, kostet aber
-gepinnten RAM) und `--lookup-chain K`.
+**Offen und ungetestet:** `--kv-resident N` (gibt VRAM an den Experten-Cache zurück, kostet aber
+gepinnten RAM) und `--lookup-chain K`. Der früher hier offene Punkt `--calibrate` ist gemessen —
+siehe [Kalibrierung](#kalibrierung-calibrate-auf-dieser-kiste-gemessen-2026-10-11).
+
+---
+
+## Kalibrierung: `--calibrate` auf dieser Kiste (gemessen 2026-10-11)
+
+Ausgelöste über `CALIBRATE=1` in `.env` (läuft beim Container-Start vor dem Server, danach
+`CALIBRATE=0`). Messdauer 7½ Minuten, der Dienst ist in der Zeit nicht erreichbar. Die Engine
+misst jeweils 3 Runden pro Wert und übernimmt nur, was mehr als 3 % bringt.
+
+**Was die Messrunde ergeben hat** (tok/s, Median aus 3 Runden, kurzer Prompt):
+
+| Wert | Kandidaten | Übernahme |
+|---|---|---|
+| `--pcie-frac` | 0: 65,3 · 0,2: 68,2 · **0,35: 71,4** · 0,55: 64,2 · 0,75: 56,5 · 0,9: 54,3 · 1: 50,3 | **0,35** (vorher Default 0,55) |
+| `--spec-min-p` | 0,3: 70,3 · 0,5: 72,1 · **0,7: 73,8** | **0,70** (vorher 0,5) |
+| `--pool-workers` | **7: 73,1** · 5: 69,5 · 4: 65,4 · 2: 51,2 | 7, bereits Default |
+| Experten-Stufe anpassen | Default: 75,4 · **`--adapt-every 1 --adapt-swaps 80`: 81,7** · every 1/swaps 160: 81,3 | **`--adapt-every 1 --adapt-swaps 80 --adapt-decay 0.97`** |
+
+**Vorher/Nachher im normalen Benchmark** (`tests/bench-context.py`, 3 Runden, Median):
+
+| Kontext | Prefill vorher → nachher | Decode vorher → nachher |
+|---|---|---|
+| ~1.000 | 497 → **505** | 63,9 → **68,2** (+6,7 %) |
+| ~49.000 | 1.154 → **1185** | 61,1 → **63,4** (+3,8 %) |
+| ~92.000 | 2.270 → **2346** | 58,2 → **60,3** (+3,6 %) |
+| ~116.000 | 3.403 → **3547** | 59,6 → **60,6** (+1,7 %) |
+
+Der Gewinn liegt also im Decode und ist über den ganzen Kontext positiv, beim Prefill nur im
+Rahmen von 1–4 %. Erklärbar über die Leistungsgrenze: Decode läuft bei 296–320 W von 327 W, die
+Karte ist **power-limitiert**. Ein höheres `--spec-min-p` verwirft unsichere Draft-Kandidaten
+früher — jedes verworfene Token kostet sonst einen Vorwärtsschritt auf der begrenzten Karte.
+Das engere Cache-Adaptieren (`--adapt-every 1`) hält die VRAM-Stufe näher am tatsächlichen
+Traffic. Beides passt zur Beobachtung, dass die *Rangfolge* der Experten (`--expert-profile`)
+nichts bringt: bei 7168 von rund 12000 Experten und 86 % Treffern ist die Auswahl nicht der
+Engpass, die Rechenarbeit schon.
+
+**Betriebsbefund zur Kalibrierung selbst:** die gemessenen Werte landen an zwei Orten.
+`settings.json` schreibt ins Volume (das Image setzt `XDG_CONFIG_HOME=/data/.config`), die
+`args` der Config aber mit Temp-Datei + Rename — dabei wird der Config-Symlink durch eine Datei
+im Image-Layer ersetzt, und ein Recreate wirft sie weg. Im ersten Lauf sind genau so
+`--pcie-frac 0,35`, `--spec-min-p 0,70` und die `--adapt-*`-Flags verloren gegangen.
+`entrypoint.sh` holt die Config jetzt direkt nach der Messung ins Volume zurück; zusätzlich
+stehen die Werte in `ENGINE_ARGS` und werden bei jedem Start gesetzt.
 
 ---
 

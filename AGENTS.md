@@ -14,6 +14,8 @@ podman compose stop
 
 # Konfiguration ändern: REINSTALL=1 in .env setzen, up -d, dann REINSTALL=0
 # Engine-Flags ändern: ENGINE_ARGS in .env setzen (siehe Fallen 9), up -d
+# Fuer diese Kiste neu kalibrieren: CALIBRATE=1 in .env, up -d --force-recreate
+# (15-30 min, Dienst nicht erreichbar), danach CALIBRATE=0 und up -d. Siehe Falle 11
 # Nach Systemstart (Desktop): ./start.sh = down + up + Health-Wait; ./start.sh --down = nur Cleanup
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
@@ -103,8 +105,10 @@ Volume-Kopie (`entrypoint.sh:76`). Stratas Schreibvorgang (Temp-Datei + rename) 
 Symlink durch eine **echte Datei im Image**. Tückisch: `GET /config` zeigt den neuen Wert und
 der POST meldet `"changed": [...]` — die Volume-Kopie bleibt aber unverändert, und nach einem
 Recreate ist die Änderung weg. `entrypoint.sh` holt sie deshalb vor dem Symlink ins Volume
-zurück, nur wenn die Image-Datei jünger ist (vier Fälle durchgetestet). Jede Änderung wirkt
-ohnehin erst ab dem nächsten Modell-Start. Von Hand gesetzte Keys überleben einen Setup-Lauf
+zurück, nur wenn die Image-Datei jünger ist (vier Fälle durchgetestet). **Das rettet nur einen
+Neustart desselben Containers** (`stop`/`start`, `restart`): die Datei liegt im beschreibbaren
+Layer genau dieses Containers, ein Recreate (`up -d`, `rm` + `run`) wirft den Layer weg und mit
+ihm die Änderung. Jede Änderung wirkt ohnehin erst ab dem nächsten Modell-Start. Von Hand gesetzte Keys überleben einen Setup-Lauf
 (`carry_over`, `setup.py:3875` übernimmt alles außerhalb von `SETUP_KEYS`) — **außer**
 Engine-Optionen in `args`, die werden nicht zusammengeführt.
 
@@ -119,12 +123,38 @@ verschwindet — ohne das blieb `--expert-profile` auf dem gelernten Profil steh
 `setup.py` wieder das ausgelieferte geschrieben hätte. Wirkt ab dem nächsten Recreate, und
 `ENGINE_ARGS` muss dafür in `compose.yaml` stehen (Fallen **1**).
 
-**10. `~/.config/strata/settings.json` liegt im Image-Layer, nicht im Volume.**
-Dort merkt sich Strata PC-abhängige Entscheidungen, darunter das Ergebnis von `--calibrate`
-(`setup.py:4170`). `compose.yaml` bindet deshalb `<Datenverzeichnis>/settings` nach
-`/root/.config/strata` ein. Ohne den Mount wäre die Messung beim nächsten `REINSTALL=1` weg:
-die Config wird dabei neu geschrieben, und `setup_calibration()` (`setup.py:4187`) holt die
-gemessenen Werte aus genau dieser settings.json zurück.
+**10. `settings.json` liegt im Volume — aber über `XDG_CONFIG_HOME`, nicht über `~`.**
+Das Image setzt `XDG_CONFIG_HOME=/data/.config`, also landet
+`<Datenverzeichnis>/.config/strata/settings.json` von selbst auf der NVMe. Ein Mount auf
+`/root/.config/strata` (wie hier zuerst angenommen, weil `HOME=/root`) ist überflüssig und
+wurde wieder entfernt. Inhalt: `data_dir`, `installs`, und `calibration` mit den gemessenen
+Werten pro Hardware-Schlüssel (`setup.py:4170`). Beim `REINSTALL=1` holt
+`setup_calibration()` (`setup.py:4187`) sie in die neu geschriebene Config zurück.
+
+**11. `--calibrate` braucht den Config-Symlink — sonst installiert es ein zweites Modell.**
+`setup.py --calibrate` sucht Installationen über `installed_configs()`, das
+`/opt/strata/strata-*.json` durchsucht. Den Symlink dorthin legt erst `entrypoint.sh` an.
+Ohne ihn (Wegwerf-Container mit `--entrypoint …/python setup.py --calibrate --no-start --yes`)
+fällt `setup.py` in den kompletten Setup-Durchlauf und nimmt mit `--yes` die Empfehlungen:
+gemessen am 2026-10-11 — 47 GB IQ3_XXS geladen, Pack gebaut, `run-iq3_xxs.sh` geschrieben,
+**keine** Messung. Richtig: `CALIBRATE=1` in `.env`, dann läuft die Messung im normalen
+Container zwischen `ENGINE_ARGS` und dem Server-Start.
+
+Die Messung schreibt an zwei Orte, und nur einer ist dauerhaft: `settings.json` ins Volume
+(Falle **10**), die `args` der Config aber mit `write_config()` (Temp + rename,
+`setup.py:4186`) — das ersetzt den Symlink durch eine echte Datei im **Image-Layer dieses
+Containers**. Die Config-Rettung von `entrypoint.sh` läuft vor der Messung und greift hier
+nicht; ein Recreate wirft die Werte weg (genau so verloren: pcie-frac 0,35 / spec-min-p 0,70 /
+adapt-* nach dem zweiten Recreate). `entrypoint.sh` kopiert die Config deshalb direkt nach der
+Messung zurück ins Volume, und die Werte stehen zusätzlich in `ENGINE_ARGS`.
+
+**12. Die Engine-Hilfe steht auf STDERR, und sie ist nicht vollständig.**
+`strata --help` schreibt 0 Zeilen nach stdout und 241 nach stderr. Die
+`ENGINE_ARGS`-Prüfung (Falle **9**) las nur stdout → `known` war leer, die Prüfung ein
+Blindgänger, Tippfehler wären durchgerutscht. Außerdem fehlen in der Hilfe Flags, die die
+Engine sehr wohl annimmt: `--pcie-frac`, `--adapt-every`, `--adapt-swaps`, `--adapt-decay`
+(stammen aus der Kalibrierung). Erlaubt sind deshalb: Hilfe (stdout **und** stderr) ∪ Flags
+aus dem `calibration`-Eintrag von settings.json ∪ Flags, die bereits in `args` stehen.
 
 ---
 
@@ -164,16 +194,17 @@ A/B jeweils mit `tests/perf.py … 49152 400`; Ausgangswert Prefill **1192** / D
 | `--expert-profile` → gelerntes Profil | **neutral.** Prefill 1178, Decode 50,8. Auf fremdem Traffic sogar niedrigere Trefferquote (62 % gegen 79 %) — das Profil spezialisiert sich auf dieses Arbeitsmuster. Bei 7168 von ~12000 Experten und 86 % Hit ist die Rangfolge nicht der Engpass; upstreams 2,5–3,1× gelten für 16-GB-Karten bei 256K |
 | `--expert-profile-save` | **drin, bisher ohne messbaren Nutzen.** Kostet nichts (196 KB alle 10 min), ist aber die Voraussetzung für den Fall, dass 262144 je aktiviert wird (dann nur 6152 Experten) |
 | `--conversation-cache-mib` | **nicht machbar.** Strata will ~24 GiB freien RAM (`AGENT_CACHE_FREE_GB = 24`, `setup.py:4550`); hier sind 8,6 GiB verfügbar. Der zugehörige Setup-Tipp wurde deshalb nie gedruckt |
+| `--calibrate` (gemessen am 2026-10-11) | **drin, +2 bis +7 %.** Messlauf 15–30 min über `CALIBRATE=1` in `.env`. Ergeben: `--pcie-frac 0.35` (gegen Default 0,55; 71,4 gegen 64,2 tok/s), `--spec-min-p 0.70` (gegen 0,5; 73,8 gegen 72,1), `--adapt-every 1 --adapt-swaps 80 --adapt-decay 0.97` (**81,7 gegen 75,4** tok/s). `--pool-workers` bestätigt 7 (73,1; 5/4/2 Kerne bringen 69,5/65,4/51,2). Im Benchmark danach: Decode 63,9→68,2 @1k, 61,1→63,4 @49k, 58,2→60,3 @92k, 59,6→60,6 @116k; Prefill 497→505, 1154→1185, 2270→2346, 3403→3547 |
 | `--batch`, `--vram-elastic` | VRAM pro Slot (Karte bei 24,4/25,75 GiB) bzw. NVIDIA-only |
 
-**Offen, nicht gemessen:** `--calibrate` misst `pcie-frac`, `spec-min-p`, `pool-workers` und die
-Cache-Anpassung auf dieser Kiste (15–30 min, PC beschäftigt, behält nur >3 %, überlebt Updates).
-Im Container: `setup.py --calibrate --no-start --yes` per `--entrypoint
-/opt/strata/.venv/bin/python`. `update_installed_engine` lädt oder baut dabei nichts — der
-`hip`-Zweig vergleicht nur den `src`-Hash in `engine/BUILD.json`, und der passt zum Image-Pin.
-Decode liegt bei 296–320 W von 327 W, die Karte ist **power-limitiert** — `spec-min-p` ist
-deshalb der wahrscheinlichste Gewinn. Ebenfalls offen: `--kv-resident N` (kostet gepinnten RAM)
-und `--lookup-chain K`.
+**Warum `spec-min-p` und die Cache-Anpassung etwas bringen und `--expert-profile` nichts:**
+Decode liegt bei 296–320 W von 327 W, die Karte ist **power-limitiert**. Weniger geratene, aber
+verworfene Tokens (`spec-min-p` hoch) und weniger Cache-Roulette (`adapt-*`) sparen genau die
+Arbeit, die die Karte am Limit kostet. Die Rangfolge der Experten ist bei 7168 von ~12000
+Experten und 86 % Hit nicht der Engpass.
+
+**Offen, nicht gemessen:** `--kv-resident N` (kostet gepinnten RAM, gibt VRAM frei) und
+`--lookup-chain K`.
 
 ---
 

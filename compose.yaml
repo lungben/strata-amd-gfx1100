@@ -40,6 +40,11 @@ services:
       # REINSTALL=1 laesst setup.py die Konfiguration neu schreiben (Kontext, KV,
       # API-Key), ohne die Modelldateien neu zu laden. Einmalig beim Umstellen.
       REINSTALL: "${REINSTALL:-0}"
+      # CALIBRATE=1 laesst beim Start einmal fuer diese Kiste kalibrieren (15-30 min,
+      # der Dienst ist in der Zeit nicht erreichbar) und danach normal hochfahren.
+      # Danach wieder auf 0 setzen, sonst misst jeder Start neu. Wie ENGINE_ARGS nur
+      # wegen des Recreate-Triggers hier (siehe Kommentar unten).
+      CALIBRATE: "${CALIBRATE:-0}"
       VRAM_RESERVE_MIB: "3072" # schuetzt den Desktop-Compositor vor dem OOM-Killer (#560/#516)
       # auto = direct, wenn das Dateisystem O_DIRECT kann, sonst mmap.
       # Auf ecryptfs (verschluesseltes Home) MUSS mmap sein - sonst startet die Engine nicht.
@@ -55,12 +60,9 @@ services:
       # Fuer den vollen Speed STRATA_DATA_DIR auf ein ext4-Verzeichnis auf derselben
       # NVMe setzen (in .env), sonst MUSS PLE_IO=mmap gesetzt sein.
       - ${STRATA_DATA_DIR:-./data}:/data:Z
-      # Strata merkt sich PC-abhaengige Dinge (u.a. das Ergebnis von --calibrate) in
-      # settings.json unterhalb von ~/.config/strata. Im Container ist das /root und
-      # damit im Image-Layer: ein Recreate - auch ein REINSTALL=1 - wirft es weg, und
-      # setup_calibration() (setup.py:4187) kann die gemessenen Werte nicht mehr
-      # anwenden. Deshalb liegt das Verzeichnis im Volume.
-      - ${STRATA_DATA_DIR:-./data}/settings:/root/.config/strata:Z
+      # Kein Mount fuer settings.noetig: das Image setzt XDG_CONFIG_HOME=/data/.config,
+      # settings.json (u.a. das Ergebnis von --calibrate, setup.py:3698) liegt damit von
+      # selbst im Volume. Geprueft: /var/lib/strata-data/.config/strata/settings.json.
 
     ports:
       - "8090:8090"            # 8080 = llama-server, 8081 = llama-embed

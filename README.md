@@ -186,26 +186,47 @@ niedriger (62 % gegen 79 %), weil es sich auf das eigene Arbeitsmuster spezialis
 Dienst startet deshalb weiter mit dem ausgelieferten Profil; die Datei wird trotzdem
 gepflegt, denn bei 262144 (nur 6152 Experten) kann die Rangfolge eher ins Gewicht fallen.
 
-**`--calibrate`** misst die vier Rechner-abhängigen Werte neu: `--pcie-frac` (Anteil der
-fehlenden Experten, die kopiert statt per CPU gerechnet werden), `--spec-min-p` (wie sicher
-der Draft-Ebene ein weiteres geratenes Token sein darf), `--pool-workers` (CPU-Threads) und
-die Cache-Anpassung. Kosten: **15–30 Minuten**, der PC ist dabei beschäftigt und der Dienst
-nicht erreichbar. Behalten wird ein Wert nur, wenn er mehr als 3 % schneller ist; das
-Ergebnis wird pro Rechner und Modell gemerkt und überlebt Updates. Das Merken passiert in
-`~/.config/strata/settings.json` (`setup.py:3698`); im Container ist das `/root` und damit
-Image-Layer — `compose.yaml` bindet deshalb `<Datenverzeichnis>/settings` dorthin ein. Ohne
-diesen Mount würde jeder Recreate (auch `REINSTALL=1`) die Messung wegwerfen, und
-`setup_calibration()` (`setup.py:4187`) könnte die Werte beim nächsten Setup nicht anwenden.
+**`--calibrate`** misst die Rechner-abhängigen Werte neu: `--pcie-frac` (Anteil der fehlenden
+Experten, die kopiert statt per CPU gerechnet werden), `--spec-min-p` (wie sicher der
+Draft-Ebene ein weiteres geratenes Token sein darf), `--pool-workers` (CPU-Threads) und die
+Cache-Anpassung. Kosten: **15–30 Minuten**, der PC ist dabei beschäftigt und der Dienst nicht
+erreichbar. Behalten wird ein Wert nur, wenn er mehr als 3 % schneller ist.
+
+Gemacht wird das über `.env` — **nicht** über einen Wegwerf-Container:
 
 ```bash
-# im Container, während der Dienst laeuft -> erst stoppen, dann kalibrieren
-podman stop strata-iq3s
-podman run --rm --name strata-cal --device /dev/kfd --device /dev/dri \
-    --group-add keep-groups --cap-add IPC_LOCK --ulimit memlock=-1:-1 \
-    -v /var/lib/strata-data:/data:Z --entrypoint /opt/strata/.venv/bin/python \
-    localhost/strata:amd-gfx1100 setup.py --calibrate --no-start --yes
-podman compose up -d
+# in .env:  CALIBRATE=1
+podman compose up -d --force-recreate     # kalibriert beim Start, dann normal hochfahren
+# danach in .env wieder:  CALIBRATE=0
 ```
+
+Der Umweg über `podman run --entrypoint … setup.py --calibrate` ist eine Falle: ohne den
+Config-Symlink, den erst `entrypoint.sh` anlegt, findet `setup.py` keine Installation und
+läuft den kompletten Setup-Durchlauf — gemessen: 47 GB IQ3_XXS heruntergeladen und ein
+zweites Modell installiert, statt zu messen.
+
+**Ergebnis des Laufs vom 2026-10-11**, seitdem in `ENGINE_ARGS` gesetzt:
+
+| Wert | Vorher | Gemessen | Messrunde (Median) |
+|---|---|---|---|
+| `--pcie-frac` | 0,55 (Default) | **0,35** | 71,4 tok/s gegen 64,2 bei 0,55 |
+| `--spec-min-p` | 0,5 | **0,70** | 73,8 gegen 72,1 |
+| `--pool-workers` | 7 | 7, bestätigt | 73,1 gegen 69,5 / 65,4 / 51,2 bei 5 / 4 / 2 |
+| Cache-Anpassung | Default | **`--adapt-every 1 --adapt-swaps 80 --adapt-decay 0.97`** | **81,7** gegen 75,4 tok/s |
+
+Effekt im Benchmark (3 Runden, Median, wie weiter oben gemessen): Decode 63,9 → **68,2** tok/s
+bei 1k Kontext, 61,1 → **63,4** bei 49k, 58,2 → **60,3** bei 92k, 59,6 → **60,6** bei 116k.
+Prefill 497 → **505**, 1154 → **1185**, 2270 → **2346**, 3403 → **3547** Tokens/s.
+Durchhaltend **+2 bis +7 %** über den ganzen Kontext.
+
+Die Werte stehen absichtlich in `ENGINE_ARGS` und nicht nur in der Config: `setup.py` schreibt
+sie beim Kalibrieren in `args`, dabei ersetzt sein Schreibvorgang den Config-Symlink durch eine
+Datei im Image-Layer — ein Recreate wirft die Messung also wieder raus. `entrypoint.sh` holt sie
+direkt nach der Messung ins Volume zurück, und `ENGINE_ARGS` stellt sie bei jedem Start sicher.
+Die Messung selbst merkt sich Strata zusätzlich in `settings.json`; das Image setzt
+`XDG_CONFIG_HOME=/data/.config`, die Datei liegt also von selbst im Volume
+(`<Datenverzeichnis>/.config/strata/settings.json`) und `setup.py` holt sie bei einem
+`REINSTALL=1` über `setup_calibration()` (`setup.py:4187`) zurück.
 
 **Ausgemessen und nicht gesetzt:**
 
