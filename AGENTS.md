@@ -17,6 +17,8 @@ podman compose stop
 # Fuer diese Kiste neu kalibrieren: CALIBRATE=1 in .env, up -d --force-recreate
 # (15-30 min, Dienst nicht erreichbar), danach CALIBRATE=0 und up -d. Siehe Falle 11
 # Nach Systemstart (Desktop): ./start.sh = down + up + Health-Wait; ./start.sh --down = nur Cleanup
+# Stoppen + RAM/VRAM freigeben: ./stop.sh (down + Anzeige verfuegbarer RAM; Locale-Falle:
+# RAM-Werte aus /proc/meminfo holen, free heisst auf deutsch nicht "Mem:")
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
 ```

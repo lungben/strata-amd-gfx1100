@@ -94,6 +94,12 @@ Das Skript prüft vorher, ob die NVMe mit den Modelldaten hängt und ob ein ande
 die Grafikkarte belegt — beides häufige Startbrüche — und meldet das Ergebnis auch als
 Desktop-Benachrichtigung, falls das Terminal schon zu ist. `./start.sh --down` räumt nur auf.
 
+Stoppen und Speicher freigeben: `./stop.sh`. Es nimmt den ganzen Container (`down`, nicht nur
+`stop`) — die ~51 GB eingeloggter RAM und ~24 GB VRAM sind erst frei, wenn er weg ist — und
+meldet danach den frei verfügbaren RAM (vorher ~8 GiB, nachher ~58 GiB). Die Engine bekommt
+dabei SIGTERM und schreibt noch das gelernte Expertenprofil auf Disk. Der Page-Cache der
+Modelldateien wird bewusst nicht geleert; der Kernel gibt ihn bei Bedarf selbst frei.
+
 ---
 
 ## Konfiguration
