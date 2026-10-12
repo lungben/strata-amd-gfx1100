@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.1.42 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
+Strata 0.1.43 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
 int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
 
 ## Befehle
@@ -225,6 +225,16 @@ IQ3_S ist ein anderes Modellformat (2 Shards, eigener Pack), nicht austauschbar.
 **Image enthält die Engine, Volume enthält die Daten.** `/opt/strata` (Quellcode,
 `.venv` mit ROCm ~10 GB, `engine/`) liegt im Image; `/data` (Modelle, Pack, MTP,
 Config) auf der NVMe. `--strata-ref`/`STRATA_REF` pinnt den Release.
+
+**Update:** `STRATA_REF` in `compose.yaml` und `Containerfile` ändern,
+`podman compose build`, dann `up -d --force-recreate` (gleicher Image-Tag = Falle 1).
+Volume, Pack, MTP, settings.json-Kalibrierung und ENGINE_ARGS bleiben erhalten.
+Gemessen am 2026-10-12 beim Sprung 0.1.42 → 0.1.43: bereit nach 30 s, Kalibrierwerte
+(0.35 / 0.70 / adapt-*) unverändert gültig, keine Regression (Prefill 1196,
+Decode 59,3 @49k, beides im üblichen Streuband). Die Speed-Gewinne von 0.1.43 sind
+RDNA4-only (gfx1200) — gfx11 behält laut Release-Notes das 0.1.42-Verhalten; relevant
+für diese Karte sind der RX-7000-Fix (#1712: Text-Prompt direkt nach einem Bild
+konnte crashen) und der NaN-Guard (#879, kostet ≤0,2 %).
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die

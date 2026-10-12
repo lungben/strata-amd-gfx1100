@@ -1,7 +1,7 @@
 # Strata — Qwen3.8-Flash-Next auf AMD (Podman)
 
 Lokaler LLM-Server: **Qwen3.8-Flash-Next IQ3_S** mit [Strata](https://github.com/Niko1221/Strata)
-0.1.42 auf einer **AMD RX 7900 XTX** (gfx1100, HIP/ROCm). OpenAI-kompatible API auf
+0.1.43 auf einer **AMD RX 7900 XTX** (gfx1100, HIP/ROCm). OpenAI-kompatible API auf
 **Port 8090**, 131072 Kontext, int8-KV-Cache, MTP, Bildverstehen über CPU-Encoder.
 
 Gemessene Werte auf dieser Maschine: **~64 Token/s Decode**, 500–3400 Token/s Prefill,

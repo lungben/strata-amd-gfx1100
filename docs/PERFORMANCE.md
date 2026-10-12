@@ -7,6 +7,10 @@ Vergleichsbasis: `~/podman/llamacpp/performance.md` (llama.cpp, Vulkan, Unsloth-
 · Kontext 131072 · KV int8 (in VRAM, KV-Streaming aus) · `--spec 4 --spec-min-p 0.5 --mtp`
 · `--expert-cache auto` (7168 Experten, 13,59 GiB VRAM) · `--ple-io direct`
 
+*Nachtrag 2026-10-12: Update auf v0.1.43 ohne Regression bestätigt (Prefill 1196,
+Decode 59,3 @49k, im Streuband). Die Speed-Gewinne des Releases sind RDNA4-only;
+gfx1100 verhält sich wie bisher. Alle Tabellen hier bleiben gültig.*
+
 ---
 
 ## Test-Bedingungen
