@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Version=1.1
+Name=Stop Strata
+Comment=Stoppt Strata und gibt RAM/VRAM frei (container down, nicht nur stop)
+Exec=/home/benjamin/podman/strata/stop.sh
+Icon=utilities-terminal
+Terminal=true
+Categories=Utility;
