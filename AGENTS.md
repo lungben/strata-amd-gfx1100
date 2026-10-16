@@ -237,7 +237,9 @@ für diese Karte sind der RX-7000-Fix (#1712: Text-Prompt direkt nach einem Bild
 konnte crashen) und der NaN-Guard (#879, kostet ≤0,2 %).
 
 Gemessen am 2026-10-16 beim Sprung 0.1.43 → 0.1.44.1: bereit nach 15 s, Config und
-Kalibrierwerte unverändert, keine Regression (Prefill 1182, Decode 58,0 @49k). Antworten
+Kalibrierwerte unverändert, keine Regression. bench-context (1k/49k/92k/116k): Prefill
+507/1195/2349/3566 (vorher 505/1185/2346/3547), Decode-Median 68,2/63,1/61,0/62,3
+(vorher 68,2/63,4/60,3/60,6) — alles im Streuband, @116k leicht (+3 %). Antworten
 laut Release-Notes byte-identical zu 0.1.43.1 auf GSQ-RCO-Packs (Default-Änderungen
 betreffen nur RDNA4 und Unsloth-Dateien). Relevant hier: Vision-Cache-Fix #2228 (Bild
 in langer Konversation verliert den Cache nicht), ROCm-Start-Retry bei hsa_exception,

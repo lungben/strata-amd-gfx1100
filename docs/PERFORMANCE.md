@@ -11,6 +11,11 @@ Vergleichsbasis: `~/podman/llamacpp/performance.md` (llama.cpp, Vulkan, Unsloth-
 Decode 59,3 @49k, im Streuband). Die Speed-Gewinne des Releases sind RDNA4-only;
 gfx1100 verhält sich wie bisher. Alle Tabellen hier bleiben gültig.*
 
+*Nachtrag 2026-10-16: Update auf v0.1.44.1 ohne Regression bestätigt. bench-context
+(1k/49k/92k/116k): Prefill 507/1195/2349/3566, Decode-Median 68,2/63,1/61,0/62,3 —
+gegen die Kalibrier-Werte von 0.1.43 (505/1185/2346/3547 bzw. 68,2/63,4/60,3/60,6)
+im Streuband, bei 116k Kontext Decode +3 %.*
+
 ---
 
 ## Test-Bedingungen
