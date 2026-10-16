@@ -17,9 +17,9 @@ ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 \
     PIP_NO_CACHE_DIR=1 \
     STRATA_EXECV=1 STRATA_DATA=/data XDG_CONFIG_HOME=/data/.config
 
-# Gepinnt, weil das Repo sich schnell bewegt (MIN_ENGINE 0.1.43 im Release-Zweig).
+# Gepinnt, weil das Repo sich schnell bewegt (MIN_ENGINE 0.1.44 im Release-Zweig).
 # Update = Tag aendern + `podman compose build`.
-ARG STRATA_REF=v0.1.43
+ARG STRATA_REF=v0.1.44.1
 ARG GFX_ARCH=gfx1100
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

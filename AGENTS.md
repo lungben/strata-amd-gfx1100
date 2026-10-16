@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.1.43 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
+Strata 0.1.44.1 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
 int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
 
 ## Befehle
@@ -235,6 +235,14 @@ Decode 59,3 @49k, beides im üblichen Streuband). Die Speed-Gewinne von 0.1.43 s
 RDNA4-only (gfx1200) — gfx11 behält laut Release-Notes das 0.1.42-Verhalten; relevant
 für diese Karte sind der RX-7000-Fix (#1712: Text-Prompt direkt nach einem Bild
 konnte crashen) und der NaN-Guard (#879, kostet ≤0,2 %).
+
+Gemessen am 2026-10-16 beim Sprung 0.1.43 → 0.1.44.1: bereit nach 15 s, Config und
+Kalibrierwerte unverändert, keine Regression (Prefill 1182, Decode 58,0 @49k). Antworten
+laut Release-Notes byte-identical zu 0.1.43.1 auf GSQ-RCO-Packs (Default-Änderungen
+betreffen nur RDNA4 und Unsloth-Dateien). Relevant hier: Vision-Cache-Fix #2228 (Bild
+in langer Konversation verliert den Cache nicht), ROCm-Start-Retry bei hsa_exception,
+`STRATA_COMMIT_BATCH` (bit-identical, engine-weit). 0.1.44.1 ist der Hotfix gegen 0.1.44
+(AVX2-Crash alter CPUs, CUDA-12.0/12.1-Build, M2-Metal — hier alle irrelevant).
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
