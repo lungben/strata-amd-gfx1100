@@ -16,6 +16,16 @@ gfx1100 verhält sich wie bisher. Alle Tabellen hier bleiben gültig.*
 gegen die Kalibrier-Werte von 0.1.43 (505/1185/2346/3547 bzw. 68,2/63,4/60,3/60,6)
 im Streuband, bei 116k Kontext Decode +3 %.*
 
+*Nachtrag 2026-10-18: Update auf v0.1.45, keine Regression — Antworten laut Release-Notes
+byte-identical zu 0.1.44.1. Direkt-A/B gegen das alte Image (gleiche Maschine, gleiche
+Stufen, ROUNDS=1): Prefill 49k/92k/116k 1207/1754/3525 → 1229/1783/3626 tok/s (+2 bis +3 %),
+Decode warm unverändert. Zwei Lehrstücke: (1) die Tabellenwerte oben gelten für den
+Korpus-Stand von 2026-10 — mit dem heutigen Inhalt von `~/podman/llamacpp` lesen BEIDE
+Versionen ~1750/s bei 92k; Versionsvergleiche immer A/B, nie gegen alte Tabellen.
+(2) `bench-context.py` ohne Argumente misst die Defaultstufen 1k/32k/64k/128k, nicht die
+Stufen dieser Tabelle. Die 116k-Werte enthalten Prefix-Reuse (90k Tokens in 7 s aus dem
+Prompt-Cache, weil jede Stufe denselben Corpus-Präfix nutzt).*
+
 ---
 
 ## Test-Bedingungen

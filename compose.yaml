@@ -4,7 +4,7 @@ services:
       context: .
       dockerfile: Containerfile
       args:
-        STRATA_REF: v0.1.44.1    # Release-Pin, nicht main (Repo bewegt sich schnell)
+        STRATA_REF: v0.1.45      # Release-Pin, nicht main (Repo bewegt sich schnell)
         GFX_ARCH: gfx1100        # RX 7900 XT/XTX
     image: localhost/strata:amd-gfx1100
     container_name: strata-iq3s

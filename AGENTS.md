@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.1.44.1 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
+Strata 0.1.45 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
 int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
 
 ## Befehle
@@ -29,7 +29,11 @@ oder `API_KEY`, **nicht** die `.env`:
 ```bash
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
 python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400  # Prefill/Decode getrennt
-python3 tests/bench-context.py                                # Kontext-Skalierung, 3 Runden, Median
+python3 tests/bench-context.py                                # Kontext-Skalierung, 3 Runden, Median.
+                                                                # OHNE Argumente laeuft das Skript die
+                                                                # Defaultstufen 1k/32k/64k/128k — fuer die
+                                                                # Vergleichsstufen der Doku ausdruecklich:
+                                                                # ... http://127.0.0.1:8090 strata 400 1024 49152 94208 117760
 python3 tests/test_vision.py                                  # Vision Basis
 python3 tests/vision_tokens_hard.py                           # kleine Schrift, dichte Tabellen
 python3 tests/vision_doc_test.py                              # A4-Worst-Case
@@ -158,6 +162,16 @@ Engine sehr wohl annimmt: `--pcie-frac`, `--adapt-every`, `--adapt-swaps`, `--ad
 (stammen aus der Kalibrierung). Erlaubt sind deshalb: Hilfe (stdout **und** stderr) ∪ Flags
 aus dem `calibration`-Eintrag von settings.json ∪ Flags, die bereits in `args` stehen.
 
+**13. Der Router-DNS blockiert das PyPI-CDN — und `podman compose build` meldet einen
+Erfolg, der keiner ist.** Gemessen am 2026-10-18: die Fritzbox (DNS 192.168.1.240) lieferte
+für `files.pythonhosted.org` die Fake-Antwort `0.0.0.0`/`::` (Adblock-Liste) → pip bricht mit
+Connection refused, waehrend GitHub laeuft. `podman compose build` gab trotzdem **Exit 0**
+(`BUILD_OK`), obwohl buildah mit `Error: building at STEP 8` abbrach — Nachweis ist immer die
+Bild-ID (Falle **1**). podman-compose 1.0.6 reicht `extra_hosts` **nicht** an den Build durch.
+Helfen: Allow-List im Router (hier gemacht) oder manuell mit sauberem Exit-Code:
+`podman build -f Containerfile --build-arg STRATA_REF=… --build-arg GFX_ARCH=gfx1100 --dns 1.1.1.1 --dns 8.8.8.8 -t localhost/strata:amd-gfx1100 .`
+danach `up -d --force-recreate`.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -245,6 +259,22 @@ betreffen nur RDNA4 und Unsloth-Dateien). Relevant hier: Vision-Cache-Fix #2228 
 in langer Konversation verliert den Cache nicht), ROCm-Start-Retry bei hsa_exception,
 `STRATA_COMMIT_BATCH` (bit-identical, engine-weit). 0.1.44.1 ist der Hotfix gegen 0.1.44
 (AVX2-Crash alter CPUs, CUDA-12.0/12.1-Build, M2-Metal — hier alle irrelevant).
+
+Gemessen am 2026-10-18 beim Sprung 0.1.44.1 → 0.1.45: bereit nach 40 s, Config und
+Kalibrierwerte unverändert (pcie-frac 0.35 / spec-min-p 0.70 / adapt-*, 7168 Experten).
+Sauberer **A/B gegen das alte Image** (als dangle gelassen, selber Container, gleiche
+Stufen, ROUNDS=1): Prefill 49k/92k/116k **1207/1754/3525 (alt) → 1229/1783/3626 tok/s
+(neu)** = +2 bis +3 %, Decode warm unverändert. Antworten laut Release-Notes byte-identical
+zu 0.1.44.1 (Identitäts-Tests auf allen GPUs, inkl. HIP). Relevant hier: AMD-Long-Prompt-
+Kernels (#1749/#1943), Server-Overhead (Tool-Call-Parsing, Tokenisierung ab gemeinsamem
+Prefix), Prometheus-Gauges gemittelt (#2341). Opt-in `STRATA_HIP_WMMA=1` (+44 % Prompt)
+ist nur auf gfx1201 gemessen — für gfx1100 unbekannt, nicht gesetzt.
+**Wichtig zum Vergleichen:** die Tabellenwerte von 2026-10 (2349/s @92k) gelten für den
+Korpus-Stand von damals; mit dem heutigen `~/podman/llamacpp` lesen BEIDE Versionen
+~1750/s @92k. Versionsvergleiche also immer A/B, nie gegen alte Tabellen. Außerdem:
+die 116k-Prefillwerte enthalten Prefix-Reuse (jede Stufe beginnt mit dem Corpus der
+vorherigen — im Log: 90k Tokens in 7 s), sind für große Stufen also optimistischer als
+ein kalter Real-Turn. Build lief hier nicht über compose (Falle **13**).
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
