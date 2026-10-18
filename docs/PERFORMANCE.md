@@ -26,6 +26,12 @@ Versionen ~1750/s bei 92k; Versionsvergleiche immer A/B, nie gegen alte Tabellen
 Stufen dieser Tabelle. Die 116k-Werte enthalten Prefix-Reuse (90k Tokens in 7 s aus dem
 Prompt-Cache, weil jede Stufe denselben Corpus-Präfix nutzt).*
 
+*Nachtrag 2026-10-18: `STRATA_HIP_WMMA=1` (Env in `.env`, opt-in seit 0.1.45, upstream nur
+auf R9700 gemessen) auf gfx1100 aktiviert. A/B auf gleichen Stufen: Prefill 1238/1786/3638
+→ 1466/2109/4242 tok/s (49k/92k/116k, **+17–18 %**), Decode-Mediane unverändert
+(61,9/60,1/59,9 → 61,4/59,5/60,3). Log fehlerfrei, Antworten im Spot-Check korrekt.
+Damit liegt die neue Prefill-Messlatte bei ~1470/2110/4240.*
+
 ---
 
 ## Test-Bedingungen

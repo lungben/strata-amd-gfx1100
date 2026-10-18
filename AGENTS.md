@@ -211,6 +211,7 @@ A/B jeweils mit `tests/perf.py … 49152 400`; Ausgangswert Prefill **1192** / D
 | `--expert-profile-save` | **drin, bisher ohne messbaren Nutzen.** Kostet nichts (196 KB alle 10 min), ist aber die Voraussetzung für den Fall, dass 262144 je aktiviert wird (dann nur 6152 Experten) |
 | `--conversation-cache-mib` | **nicht machbar.** Strata will ~24 GiB freien RAM (`AGENT_CACHE_FREE_GB = 24`, `setup.py:4550`); hier sind 8,6 GiB verfügbar. Der zugehörige Setup-Tipp wurde deshalb nie gedruckt |
 | `--calibrate` (gemessen am 2026-10-11) | **drin, +2 bis +7 %.** Messlauf 15–30 min über `CALIBRATE=1` in `.env`. Ergeben: `--pcie-frac 0.35` (gegen Default 0,55; 71,4 gegen 64,2 tok/s), `--spec-min-p 0.70` (gegen 0,5; 73,8 gegen 72,1), `--adapt-every 1 --adapt-swaps 80 --adapt-decay 0.97` (**81,7 gegen 75,4** tok/s). `--pool-workers` bestätigt 7 (73,1; 5/4/2 Kerne bringen 69,5/65,4/51,2). Im Benchmark danach: Decode 63,9→68,2 @1k, 61,1→63,4 @49k, 58,2→60,3 @92k, 59,6→60,6 @116k; Prefill 497→505, 1154→1185, 2270→2346, 3403→3547 |
+| `STRATA_HIP_WMMA=1` (Env in `.env`, seit 0.1.45) | **drin, +17–18 % Prefill, Decode neutral.** Gemessen am 2026-10-18, A/B auf gleichen Stufen: Prefill 1238/1786/3638 → **1466/2109/4242** tok/s (@49k/92k/116k), Decode-Median 61,9/60,1/59,9 → 61,4/59,5/60,3 (Streu­band). Upstream nur auf R9700 (gfx1201) gemessen (+44 % Prompt, +3,7 % Decode) — auf gfx1100 funktioniert es trotzdem, Log fehlerfrei, Antworten im Spot-Check korrekt. Wirkt als Env-Variable; Änderung braucht `--force-recreate` (nur in `env_file`, Falle 1) |
 | `--batch`, `--vram-elastic` | VRAM pro Slot (Karte bei 24,4/25,75 GiB) bzw. NVIDIA-only |
 
 **Warum `spec-min-p` und die Cache-Anpassung etwas bringen und `--expert-profile` nichts:**
@@ -267,8 +268,9 @@ Stufen, ROUNDS=1): Prefill 49k/92k/116k **1207/1754/3525 (alt) → 1229/1783/362
 (neu)** = +2 bis +3 %, Decode warm unverändert. Antworten laut Release-Notes byte-identical
 zu 0.1.44.1 (Identitäts-Tests auf allen GPUs, inkl. HIP). Relevant hier: AMD-Long-Prompt-
 Kernels (#1749/#1943), Server-Overhead (Tool-Call-Parsing, Tokenisierung ab gemeinsamem
-Prefix), Prometheus-Gauges gemittelt (#2341). Opt-in `STRATA_HIP_WMMA=1` (+44 % Prompt)
-ist nur auf gfx1201 gemessen — für gfx1100 unbekannt, nicht gesetzt.
+Prefix), Prometheus-Gauges gemittelt (#2341). Opt-in `STRATA_HIP_WMMA=1` (nur auf gfx1201
+gemessen) hier getestet und **drin**: +17–18 % Prefill auf gfx1100, Decode neutral —
+Details in der Durchsatz-Tabelle.
 **Wichtig zum Vergleichen:** die Tabellenwerte von 2026-10 (2349/s @92k) gelten für den
 Korpus-Stand von damals; mit dem heutigen `~/podman/llamacpp` lesen BEIDE Versionen
 ~1750/s @92k. Versionsvergleiche also immer A/B, nie gegen alte Tabellen. Außerdem:
