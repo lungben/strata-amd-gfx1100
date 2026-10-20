@@ -172,6 +172,42 @@ Helfen: Allow-List im Router (hier gemacht) oder manuell mit sauberem Exit-Code:
 `podman build -f Containerfile --build-arg STRATA_REF=… --build-arg GFX_ARCH=gfx1100 --dns 1.1.1.1 --dns 8.8.8.8 -t localhost/strata:amd-gfx1100 .`
 danach `up -d --force-recreate`.
 
+**14. Ein GPU-Hang nimmt den Desktop mit — und sieht aus wie ein Systemabsturz.**
+Gemessen am 2026-10-20, 16:34:08: `ring gfx_0.0.0 timeout` → `MES failed to respond to
+msg=RESET` → `failed to halt cp gfx` → `GPU reset begin!` → `MODE1 reset` →
+**`VRAM is lost due to GPU reset!`** → `device wedged, but recovered through reset`. Das
+war **kein** Kernel-Panic, kein OOM, kein Thermal-/MCE-Eintrag, kein VRAM-Allokationsfehler —
+der Rechner lief danach weiter (Benchmarks und Tool-Aufrufe gingen durch). Kaputt war nur Xorg:
+mit dem VRAM verliert der Desktop seinen Framebuffer, das Bild steht, und man schaltet hart
+aus (hier 6 min später, `Power key pressed short.`). Die Engine starb mit
+`verify: launch: unspecified launch failure` und der Server startete sie selbst neu.
+
+Einordnung: Der Kernel nennt als Verursacher-Queue `Process Xorg pid … thread Xorg:cs0` — das
+ist **nur die Queue, deren Fence zuerst ablief**; bei totem MES steht die ganze GPU. Der Hang
+lag zeitlich im **Decode/MTP-Pfad** (60k-Kontext, `--spec 4`), nicht im Prefill — der
+122k-Bench davor lief sauber durch. Erster Vorfall in den aufgezeichneten Boots, also kein
+Muster. Solange Monitore an der Karte haengen, gilt: `VRAM_RESERVE_MIB` **nicht** senken
+(schuetzt nur den Compositor, nicht die Session). Entkoppeln geht nur, wenn der Desktop
+komplett auf der iGPU laeuft (`card2`, Ausgaenge `DP-4/5/6`, `HDMI-A-2`).
+
+Nachschauen (Label des vorigen Boots, `--list-boots`):
+`journalctl -b -1 -k | grep -E "ring gfx_0\.0\.0 timeout|GPU reset|wedged"` und
+`journalctl -b -1 | grep -aE "engine had stopped|verify:|Power key"`.
+
+**15. DRM-Connector-Namen sind kartenuebergreifend global — und `video=…:e` baut Geister.**
+Die iGPU-Ausgaenge heissen nicht `DP-2`, sondern zaehlen hinter der diskreten Karte weiter:
+hier `card1` = `DP-1/2/3` + `HDMI-A-1`, `card2` (iGPU) = **`DP-4/5/6`** + `HDMI-A-2`.
+Ein umgesteckter Monitor braucht deshalb neue Namen in `drm.edid_firmware=` **und**
+`video=` (kommagetrennte Paare sind erlaubt, mehrere `video=` ebenso). Beide Monitore melden
+hier uebrigens `edid=0B`, die 256-Byte-EDID aus `/lib/firmware/edid/XB270HU.bin` liegt im
+initramfs — nach Aenderungen `update-grub` **und** `update-initramfs -u`.
+
+Die Falle: ein `video=DP-2:e` auf einem **leeren** Ausgang plus injizierter EDID laesst X dort
+einen angeschlossenen Bildschirm sehen (hier 2560x1440, 598x336 mm) — in Cinnamon erscheint
+der Monitor doppelt, der Desktop reicht bis 8960 px, und der Mauszeiger verschwindet in einen
+Bereich ohne Bild. Sofortfix ohne Reboot: `xrandr --output DisplayPort-1 --off`; dauerhaft
+den Eintrag fuer den nicht mehr benutzten Ausgang aus der Cmdline nehmen.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -212,6 +248,7 @@ A/B jeweils mit `tests/perf.py … 49152 400`; Ausgangswert Prefill **1192** / D
 | `--conversation-cache-mib` | **nicht machbar.** Strata will ~24 GiB freien RAM (`AGENT_CACHE_FREE_GB = 24`, `setup.py:4550`); hier sind 8,6 GiB verfügbar. Der zugehörige Setup-Tipp wurde deshalb nie gedruckt |
 | `--calibrate` (gemessen am 2026-10-11) | **drin, +2 bis +7 %.** Messlauf 15–30 min über `CALIBRATE=1` in `.env`. Ergeben: `--pcie-frac 0.35` (gegen Default 0,55; 71,4 gegen 64,2 tok/s), `--spec-min-p 0.70` (gegen 0,5; 73,8 gegen 72,1), `--adapt-every 1 --adapt-swaps 80 --adapt-decay 0.97` (**81,7 gegen 75,4** tok/s). `--pool-workers` bestätigt 7 (73,1; 5/4/2 Kerne bringen 69,5/65,4/51,2). Im Benchmark danach: Decode 63,9→68,2 @1k, 61,1→63,4 @49k, 58,2→60,3 @92k, 59,6→60,6 @116k; Prefill 497→505, 1154→1185, 2270→2346, 3403→3547 |
 | `STRATA_HIP_WMMA=1` (Env in `.env`, seit 0.1.45) | **drin, +17–18 % Prefill, Decode neutral.** Gemessen am 2026-10-18, A/B auf gleichen Stufen: Prefill 1238/1786/3638 → **1466/2109/4242** tok/s (@49k/92k/116k), Decode-Median 61,9/60,1/59,9 → 61,4/59,5/60,3 (Streu­band). Was er tut: Prompt-Attention (QSA) läuft auf den Matrix-Kernen (`v_wmma_f32_16x16x16_f16`, FP16 hi+lo wie der CUDA-Tensor-Core-Kernel), 7,2–7,5× der portablen FP32-Kernel; mit ihm ist der Experten-Ring im Prompt-Pfad 96 statt 384 Slots (docs/AMD_HIP.md). **Achtung 1: nicht bit-identical** — upstream schaltet ihn nie automatisch ein, weil sich die Output-Bits ändern; Greedy-Text zweigt ab Token ~50 anders ab (wie CUDA-Tensor-Core-Attention). Alle „byte-identical"-Notizen gelten nur ohne ihn. **Achtung 2: upstream deklariert „gfx12 only"** (RDNA4) — unser gfx1100-Gewinn ist unbestätigtes Neuland; ein Teil könnte vom Ring-96-Effekt kommen (isolierbar mit `STRATA_PREFILL_RING=96` ohne WMMA). Log fehlerfrei, Antworten im Spot-Check korrekt. Änderung braucht `--force-recreate` (nur in `env_file`, Falle 1) |
+| `STRATA_SCORES_THREAD=1` (Env in `.env`, seit 2026-10-20) | **drin, +10 % Prefill ab ~65k Kontext, Decode neutral.** A/B am 2026-10-20 (kalt, je zwei Läufe, `ROUNDS=1`): 118.924 Tokens 1353/1359 → **1488/1490** tok/s (+10,0 %); 49.162 Tokens 1427/1434 → 1475/1479 (+3,2 %, Scorer dort aber **nicht** aktiv — der Wert ist der Rauschboden zwischen zwei Boots). Engagement steht im Log: `qsa exact thread: … nq=256 active_blocks=16385 capacity=32770`. Greift ab **16.385 Index-Blocks** (Blockgröße 4) = **> ~65.540 Prompt-Tokens**, dazu ≥64 Queries und gfx1100; darunter exakt 0 %. Scores bit-identisch (upstream: 223,7 Mio. Werte geprüft). **Achtung:** upstreams Coding-Pilot (2 Aider-Aufgaben) war im Gesamtverlauf **3,27 % langsamer**, der Pfad ging dort bewusst nicht in Produktion — bei uns nicht als A/B gemessen, also beobachten. `STRATA_SCORES_THREAD_TRACE=1` nur zur Diagnose (eine Logzeile pro Host-Thread). Die gfx1100-hipBLASLt-Tabelle ist davon unabhängig **schon automatisch aktiv** (`prefill gemm: hipBLASLt tuning enabled (26 rows, gfx1100, version 100200)`, setup.py wählt sie zur venv-Version 1.2.0) — dort gibt es nichts zu holen |
 | `--batch`, `--vram-elastic` | VRAM pro Slot (Karte bei 24,4/25,75 GiB) bzw. NVIDIA-only |
 
 **Warum `spec-min-p` und die Cache-Anpassung etwas bringen und `--expert-profile` nichts:**
