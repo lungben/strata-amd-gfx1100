@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.1.45 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
+Strata 0.2.1 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
 int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
 
 ## Befehle
@@ -208,6 +208,25 @@ der Monitor doppelt, der Desktop reicht bis 8960 px, und der Mauszeiger verschwi
 Bereich ohne Bild. Sofortfix ohne Reboot: `xrandr --output DisplayPort-1 --off`; dauerhaft
 den Eintrag fuer den nicht mehr benutzten Ausgang aus der Cmdline nehmen.
 
+**16. `ulimits: memlock` in podman ist BYTES — und der User-Manager deckelt bei ~7,75 GiB.**
+crun liest den Wert als Byte, nicht als kB (`ulimit -l` zeigt dagegen kB). Ein `memlock: -1`
+scheitert, sobald die harte Grenze der Session endlich ist: hier `Max locked memory
+8319877120` (≈7,75 GiB, vom systemd-User-Manager geerbt; rootlos kann der Container sie
+nicht anheben). Symptom: Container startet nicht, `Exited (139)`, im Journal
+`crun: setrlimit 'RLIMIT_MEMLOCK': Operation not permitted: OCI permission denied`.
+Aktuell gesetzt: **6000000000 B** (5,59 GiB, unter der Grenze). Die Engine pinnt trotzdem
+fehlerfrei — `cap_add: IPC_LOCK` umgeht die Grenze.
+
+**17. Nach einem Hart-Aus bleibt ein Container-Leichnam in podmans Storage.**
+`podman ps -a` zeigt nichts, `podman inspect <id>` sagt „no such object", aber
+`podman run --name=…` meldet „name already in use" und `podman compose up -d` scheitert mit
+`no container with name or ID`. Dazu bleibt ein Overlay-Rest
+(`~/.local/share/containers/storage/overlay/<id>/merged`, „directory not empty"), der ein
+`podman rm -f` blockiert. Fix: Rest-Verzeichnis löschen, dann
+`podman create --replace --name=<name> <irgendein-image> true` (ersetzt den DB-Eintrag),
+Test-Container entfernen, `podman compose up -d`. `podman system migrate` half **nicht**.
+**Nicht** `podman system reset` nehmen — das wirft alle Images weg (Strata-Image 12,3 GB).
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -314,6 +333,30 @@ Korpus-Stand von damals; mit dem heutigen `~/podman/llamacpp` lesen BEIDE Versio
 die 116k-Prefillwerte enthalten Prefix-Reuse (jede Stufe beginnt mit dem Corpus der
 vorherigen — im Log: 90k Tokens in 7 s), sind für große Stufen also optimistischer als
 ein kalter Real-Turn. Build lief hier nicht über compose (Falle **13**).
+
+Gemessen am 2026-10-20 beim Sprung 0.1.45 → 0.2.1 (Engine 0.1.46): bereit nach ~30 s,
+Config und Kalibrierwerte unverändert (pcie-frac 0.35 / spec-min-p 0.70 / adapt-*),
+hipBLASLt-Tabelle weiter automatisch verdrahtet, `STRATA_SCORES_THREAD` auf gfx1100
+weiterhin opt-in. Experten-Cache **7141 → 7137** (13,55 → 13,54 GiB): der neue Fit-Check
+zählt den MTP-Draft-Head mit, kostet hier also 4 Slots. Direkter A/B (gleiche Stufen,
+ROUNDS=1, Prefill-Werte mit Prefix-Reuse wie oben): Prefill 1k/49k/92k/116k
+**531/1494/2242/4809 (alt) → 551/1478/2224/4764 (neu)**, Decode 63,2/63,4/63,6/62,0 →
+67,7/63,6/63,1/61,6 — **alles im Streuband**. Kalter 115k-Prefill als eigene Stufe
+(kein Reuse): **1423 → 1455 tok/s (+2,2 %)**. Für gfx1100 bringt 0.2 also keinen
+messbaren Durchsatz; die Release-Gewinne (fused IQ +16–19 %, WMMA default, Queue-Prime)
+sind RDNA4/R9700.
+Was 0.2.1 für diese Karte dennoch mitbringt: (a) der WMMA-Prompt-Kernel fällt bei einem
+Launch-Fehler auf FP32 zurück, statt den Prozess zu verlieren (`g_wmma_failed` in
+`qsa_prompt_attn.cu`); (b) `user_args`/`args_written` + `carry_user_args` halten
+handgesetzte Engine-Optionen über Setup-Läufe hinweg — greift nur im Setup-Pfad, unser
+ENGINE_ARGS-Weg bleibt unberührt; (c) die MTP-Draft-Head-Diagnose sagt jetzt, was bei
+Platzmangel zu ändern ist. **Kein Fix für den Hang vom 2026-10-20:** die Änderungen in
+`verify.cpp`/`verify_kernels.cu` sind fast alle NVIDIA (sm120, sm70; side mixer auf HIP = 0).
+**Neu in 0.2:** `docker-entrypoint.sh` liegt unter `docker/entrypoint.sh` — der
+Containerfile-Build bricht sonst bei `chmod +x` ab (jetzt mit Existenzprüfung).
+`STRATA_SCORES_THREAD=1` wird nicht mehr geloggt: die Ansage erscheint nur bei ungesetztem
+Wert oder mit `STRATA_SCORES_THREAD_TRACE=1`. Das Fehlen der Zeile heißt also **nicht**,
+dass der Scorer aus ist — Bedingung im Code unverändert (`active_blocks >= 16385`, `nq >= 64`).
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die

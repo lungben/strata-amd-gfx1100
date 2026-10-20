@@ -19,7 +19,7 @@ ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 \
 
 # Gepinnt, weil das Repo sich schnell bewegt (MIN_ENGINE 0.1.44 im Release-Zweig).
 # Update = Tag aendern + `podman compose build`.
-ARG STRATA_REF=v0.1.45
+ARG STRATA_REF=v0.2.1
 ARG GFX_ARCH=gfx1100
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -30,8 +30,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /opt/strata
 
 # .git bleibt drin: setup.py liest daraus die Engine-Version (source_version faellt sonst auf "0").
+# docker-entrypoint.sh liegt ab 0.2 unter docker/entrypoint.sh (das Image nutzt ohnehin
+# unseren eigenen entrypoint.sh) - deshalb nur chmod, wenn die Datei existiert.
 RUN git clone --depth 1 --branch "$STRATA_REF" https://github.com/Niko1221/Strata.git . \
-    && chmod +x setup.sh docker-entrypoint.sh
+    && chmod +x setup.sh \
+    && if [ -e docker-entrypoint.sh ]; then chmod +x docker-entrypoint.sh; fi
 
 RUN python3 -m venv .venv \
     && .venv/bin/pip install --no-cache-dir --upgrade pip \
