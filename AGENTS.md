@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.2.1 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
+Strata 0.2.6 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
 int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
 
 ## Befehle
@@ -357,6 +357,38 @@ Containerfile-Build bricht sonst bei `chmod +x` ab (jetzt mit Existenzprüfung).
 `STRATA_SCORES_THREAD=1` wird nicht mehr geloggt: die Ansage erscheint nur bei ungesetztem
 Wert oder mit `STRATA_SCORES_THREAD_TRACE=1`. Das Fehlen der Zeile heißt also **nicht**,
 dass der Scorer aus ist — Bedingung im Code unverändert (`active_blocks >= 16385`, `nq >= 64`).
+
+Gemessen am 2026-10-26 beim Sprung 0.2.1 → 0.2.6 (Engine 0.1.50): Build wieder über
+compose (Router-Allow-List für PyPI wirkt, Falle **13** nicht mehr aktiv; Nachweis über
+Bild-ID), bereit nach 40 s, Kalibrierwerte und ENGINE_ARGS unverändert, Experten-Cache
+**7170** in BEIDEN Bildern (alt wie neu, identischer Stand). A/B (ROUNDS=1, Stufen
+1k/49k/92k/116k, Prefix-Reuse wie oben; 0.2.1 im zweiten, 0.2.6 im ersten Durchlauf,
+1k-Streuung 408–591 = Rauschboden auf winziger Stufe): Prefill
+**556/1485/2219/4772 (alt) → 467/1483/2189/4750 (neu)**, Rest im Streuband (≤1,6 %).
+Decode an diesem Tag durch die eigene OpenCode-Session auf dem Modell kontaminiert
+(22–50 tok/s, beide Bilder reproduzierbar gleich) — nur der Delta ist brauchbar, der ist
+neutral. Vision 4/4. Für gfx1100 also erneut **kein Durchsatzgewinn** — 0.2.4–0.2.6 sind
+fast alles DeepSeek/App/Terminal (upstream: „Qwen engines stay at 0.1.50"). Der Grund,
+warum sich der Sprung von 0.2.1 trotzdem lohnt, sitzt in 0.2.2/0.2.3:
+(a) **HIP-Spec-Hang-Fix** (0.1.47): seltenes Hängen des ersten Verify-Fensters bei IQ3_S
+auf HIP (~1 von 5 auf Strix Halo) — das Host-Flag für den ersten Graph-Launch wird jetzt
+vor dem Launch gesetzt (`STRATA_VERIFY_EARLY_PLE_FLAG`, Default an). Ob der Hang vom
+2026-10-20 dieser war, ist unbestätigt (dort: `ring gfx timeout`/MES, GPU-seitig).
+(b) `STRATA_SPEC_WATCH=<sekunden>` meldet stalled Spec-Loops mit Stage — hier als
+**`STRATA_SPEC_WATCH=120` in `.env`** dauerhaft drin (nur `env_file`, wirkt erst ab
+Recreate; Falle **1**). (c) NaN-Rettung #3465: nicht-finite Logits brechen die Request
+nicht mehr ab (Retry über den batched Pfad). (d) Tool-Call-Parsing-Fix (0.1.48, Port
+PR #3556) — relevant seit OpenCode-Tool-Calls über Strata. (e) Engine läuft auf PCs mit
+Baukasten-Radeon jetzt automatisch nice +5 (Log: „engine priority: nice +5") — entlastet
+den Desktop. Nicht genutzt: Conversation-Cache-Autosizing (0.1.48, 40 % über Safety-Floor)
+feuert hier offenbar nicht (kein Log, freier RAM zu knapp); HC_Q8/8192-Chunk-Defaults sind
+gfx1151-spezifisch (`STRATA_GFX1151_CHUNK`). **Upstream testet RX 7000 seit 0.2.3 nicht
+mehr auf echter Hardware** („Known limits") — für uns nur bei neuen Defaults relevant,
+A/B zeigt nichts Auffälliges. **Logzeilen-Falle erweitert:** auch die
+hipBLASLt-Tuning-Zeile erscheint in 0.2.6 nicht mehr im Log; Fehlen heißt nicht
+deaktiviert — Nachweis läuft über Tempo (92k-Prefill 2189/s ≈ Alt-Wert; ohne WMMA wären
+es ~1750/s) und über Format-Strings im Engine-Binary. Altes Bild als
+`localhost/strata:0.2.1-ab` vorgehalten.
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
