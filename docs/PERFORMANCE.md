@@ -381,6 +381,31 @@ während des 185k-Lesens: Experten-Cache 54,1 % Treffer (kalter Cache, deshalb d
 eine niedrige Decode-Runde danach 34,6), der Folge-Request mit Prompt-Cache:
 4 s Lesen, 57,8 tok/s bei 90,1 % Trefferquote.
 
+### Bis an die Decke: 250K bis 253K Kontext (gemessen 2026-10-26)
+
+Wieder kalter Start (frischer Container, `ROUNDS=1`), dann warme Runden bei
+demselben Prompt (`ROUNDS=3`). Der Korpus wird für große Stufen wiederholt — die
+Prefill-Zahlen sind deshalb leicht optimistisch, das Muster aber eindeutig:
+
+| Prompt | Prefill (kalt) | Decode warm | Trefferquote Experten-Cache |
+|---|---:|---:|---|
+| 115.443 (Referenz, ganz in VRAM) | 1.457/s | 63,1 | — |
+| 185.638 (54.566 Zellen gestreamt) | 1.459/s | 59,9 | 54,1 % kalt / 90,1 % warm |
+| 249.542 (118.470 Zellen gestreamt) | **1.438/s** | **58,3** (3 Runden: 35,8 / 58,3 / 59,1) | 55,7 % kalt / 89,8–94,9 % warm |
+| 253.372 (97 % der Kontextdecke) | **1.443/s** (175,6 s Lesezeit) | 54,8 (eine kalte Runde) | 69,4 % kalt / 92,2 % warm |
+
+Der Prefill bleibt bis zur Decke **konstant ~1.440 Tokens/s** — die Hälfte des
+KV-Caches in RAM ändert an der Lesezeit nichts. Der Decode fällt sanft von ~63
+(115k) über ~60 (185k) auf **~58 tok/s** bei 250k, also −7 % über den gesamten
+Bereich; das ist Kontextlänge plus Streaming, kein Einbruch.
+
+Praxiswert: ein **voller** 250k-Turn von Grund auf kostet ~175 s Lesezeit. Ein
+normaler OpenCode-Turn liest dagegen fast nur den neuen Anhang — bei 249.565 von
+249.572 Tokens waren es **4 s**.
+
+Dazu der Verbrauch: Expert-Cache 7075–7106 Experten (13,42–13,48 GiB, von Boot zu
+Boot leicht unterschiedlich), VRAM gesamt 23,94 GB, `MemAvailable` ~5,8 GiB.
+
 **Einordnung:** Das bestätigt upstream — der KV-Block-Cache in der VRAM ist pro GiB
 fast wertlos (`docs/RESEARCH_RUNS.md`, 262k-Kontext: `--kv-resident 8192 / 32768 /
 131072` → 29,54 / 29,46 / 29,49 tok/s bei 92,6 / 94,5 / 95,7 % Block-Hit), und der

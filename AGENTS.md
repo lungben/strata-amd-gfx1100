@@ -278,7 +278,9 @@ liegt in RAM: der Expert-Cache hält **7075 Experten / 13,42 GiB** statt 6152 �
 also 1,3 % unter dem 131072er-Wert (7170), nicht 14 % darunter. Prefill/Decode bis
 117k liegen im Rauschboden des 131072er-Laufs, der kalte 185k-Prefill (54k Zellen
 gestreamt) ist so schnell wie der kalte 115k-Prefill in der VRAM-Stufe
-(1.459 gegen 1.457 tok/s). Details in `docs/PERFORMANCE.md`,
+(1.459 gegen 1.457 tok/s). Bis an die Decke gemessen: kalter Prefill bleibt bis
+253k Kontext konstant **~1.440/s**, Decode fällt sanft auf **~58 tok/s** bei 250k
+(63 bei 115k). Details in `docs/PERFORMANCE.md`,
 Abschnitt „262144 mit KV-Streaming".
 
 Aktiv: `CONTEXT=262144` + `--kv-resident 131072` (in `ENGINE_ARGS`). Umschalten
