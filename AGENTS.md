@@ -227,6 +227,30 @@ fehlerfrei — `cap_add: IPC_LOCK` umgeht die Grenze.
 Test-Container entfernen, `podman compose up -d`. `podman system migrate` half **nicht**.
 **Nicht** `podman system reset` nehmen — das wirft alle Images weg (Strata-Image 12,3 GB).
 
+**18. Setup lässt KV-Streaming auf 64 GB nie an — und `KV_STREAMING=on` schreibt den
+falschen Wert.** `kv_streaming_wanted()` (`setup.py:5823`) verlangt
+`ram >= MODELS[model]["ram_gb"] + kv + 1`; für IQ3_S steht dort `ram_gb: 62`, der PC hat
+62 → bei 131072 sind es 64,8 und bei 262144 66,6, also immer abgelehnt. Im Setup-Log
+steht nur die Zeile `KV streaming off: it needs ~3.6 GB of RAM beside the ~62 GB IQ3_S
+uses …`. Das Flag gehört deshalb in `ENGINE_ARGS` (Fallen 1 und 9). `KV_STREAMING=on`
+in `.env` wird von `entrypoint.sh` zwar als `--kv-streaming on` an setup.py
+durchgereicht, schreibt aber das Setup-Default `--kv-resident 32768`, nicht den
+gewünschten Wert — das ENGINE_ARGS-Flag gewinnt zwar (entrypoint entfernt gleiche Flags
+zuerst), ist aber verwirrend. Nachweis, dass Streaming wirklich aktiv ist: es gibt dafür
+**keine** Logzeile; sichtbar ist es an der Expert-Cache-Größe beim Start
+(`filling the GPU's expert cache (7075 experts, 13.42 GiB of VRAM)` bei 262144 —
+ohne Flag wären es 6152/11,68 GiB) und an `MemAvailable`, das um die KV-Größe sinkt.
+
+**19. OpenCode Compaktiert bei `limit.context`, nicht bei dem, was der Server kann.**
+`~/.config/opencode/opencode.jsonc` → `providers.strata.models…limit.context` war auf
+131072 gesetzt, während der Server schon 262144 meldete (`/health` →
+`max_context`). Solange der Wert kleiner ist, merkt der Nutzer von einer höheren
+Server-Kontextlänge nichts. **Ist jetzt auf 262144 gesetzt.** Nach der Änderung:
+OpenCode-Neustart (`opencode service restart`), `opencode debug config` liest nur die
+Datei, nicht den laufenden Service. Tückisch: der OpenCode-Dienst läuft auf diesem
+Modell — der Neustart wirft auch die eigene Session, also nicht mitten in einer Aufgabe
+machen.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -240,15 +264,39 @@ Prompt-Tokens bricht der Engine-Watchdog ab. Deshalb `STRATA_DATA_DIR=/var/lib/s
 in `.env` (einmalig `sudo mkdir -p /var/lib/strata-data && sudo chown $USER …`).
 
 **RAM ist die eigentliche Grenze.** IQ3_S braucht ~50,3 GB Expertenarena fest im
-RAM (~51 von 61 GiB), KV liegt in der VRAM. Es läuft **nicht neben** dem
-llama.cpp-Server (VRAM-Kollision) und nicht neben dem Embed-Server.
+RAM (~51 von 61 GiB). Seit dem Umstieg auf 262144 mit KV-Streaming liegt zusätzlich
+der **ganze** KV-Cache in gepinntem RAM (3,60 GB) — `MemAvailable` fällt damit von
+~9,1 auf **~5,2 GiB** im Betrieb. Es läuft **nicht neben** dem llama.cpp-Server
+(VRAM-Kollision) und nicht neben dem Embed-Server.
 
-**262144 Kontext funktioniert, kostet aber Prefill.** Der KV-Cache nimmt 1,8 GB
-mehr VRAM, wodurch der Expert-Cache von 13,59 auf 11,68 GiB schrumpft (7168 → 6152
-Experten). Bei ~96k Kontext halbiert das den Prefill (2.270 → 1.153 tok/s), bei
-kurzen Kontexten kostet es ≤3 %. Aktiv ist 131072, `262144` steht auskommentiert
-in `.env`. Umschalten ändert `--max-context`, nicht `--rope-scaling` — 262144 ist
-exakt die trainierte Länge.
+**262144 Kontext läuft mit KV-Streaming praktisch kostenlos (gemessen 2026-10-26).**
+Ohne Streaming kostet 262144 Prefill, weil der KV-Cache 1,8 GB mehr VRAM belegt und
+der Expert-Cache von 13,59 auf 11,68 GiB schrumpft (7168 → 6152 Experten; bei ~96k
+halbiert das den Prefill). Mit `--kv-resident 131072` bleiben 131.072 KV-Zellen je
+Layer in der VRAM (1,80 GB, exakt wie bei 131072) und die darüberliegende Hälfte
+liegt in RAM: der Expert-Cache hält **7075 Experten / 13,42 GiB** statt 6152 —
+also 1,3 % unter dem 131072er-Wert (7170), nicht 14 % darunter. Prefill/Decode bis
+117k liegen im Rauschboden des 131072er-Laufs, der kalte 185k-Prefill (54k Zellen
+gestreamt) ist so schnell wie der kalte 115k-Prefill in der VRAM-Stufe
+(1.459 gegen 1.457 tok/s). Details in `docs/PERFORMANCE.md`,
+Abschnitt „262144 mit KV-Streaming".
+
+Aktiv: `CONTEXT=262144` + `--kv-resident 131072` (in `ENGINE_ARGS`). Umschalten
+ändert `--max-context`, nicht `--rope-scaling` — 262144 ist exakt die trainierte
+Länge, und das ist im Modell selbst nachlesbar, nicht nur an setup.py festgemacht:
+`qwen4exp.context_length = 262144` im Header von
+`/var/lib/strata-data/models/IQ3_S/…-00001-of-00002.gguf` (dort stehen auch
+`general.architecture = qwen4exp` und `rope.freq_base = 1e7`). Bis 262144 ist alles
+in-distribution, es werden keine Rotary-Winkel extrapoliert. Darüber (393216/524288)
+nur mit `--rope-scaling linear|yarn`, experimentell.
+
+**KV-Streaming stößt an die memlock-Grenze, nicht an die RAM-Grenze.** `--kv-resident`
+legt den **ganzen** KV-Cache zusätzlich in gepinntem RAM (Help-Text: „keep N cells of
+each QSA layer in VRAM … and the whole K/V in pinned RAM"). Bei 262144 sind das 3,60 GB —
+passt unter die memlock-Obergrenze des Containers von 6.000.000.000 B (Falle **16**). Bei
+524288 wären es ~7,2 GB, also **darüber**; das wäre vor einem Versuch anzuheben (was der
+rootlose User-Manager nicht zulässt, Falle 16). **Nicht gemessen**, nur aus Help-Text und
+Grenzen gerechnet.
 
 **Vision-Tokens:** 300 ist der Default und reicht (11/11 Testbilder bei 300 **und**
 500, inkl. A4 mit 7-px-Schrift). 500 kostet +26–34 % Kodierzeit ohne Genauigkeitsgewinn.
@@ -268,6 +316,7 @@ A/B jeweils mit `tests/perf.py … 49152 400`; Ausgangswert Prefill **1192** / D
 | `--calibrate` (gemessen am 2026-10-11) | **drin, +2 bis +7 %.** Messlauf 15–30 min über `CALIBRATE=1` in `.env`. Ergeben: `--pcie-frac 0.35` (gegen Default 0,55; 71,4 gegen 64,2 tok/s), `--spec-min-p 0.70` (gegen 0,5; 73,8 gegen 72,1), `--adapt-every 1 --adapt-swaps 80 --adapt-decay 0.97` (**81,7 gegen 75,4** tok/s). `--pool-workers` bestätigt 7 (73,1; 5/4/2 Kerne bringen 69,5/65,4/51,2). Im Benchmark danach: Decode 63,9→68,2 @1k, 61,1→63,4 @49k, 58,2→60,3 @92k, 59,6→60,6 @116k; Prefill 497→505, 1154→1185, 2270→2346, 3403→3547 |
 | `STRATA_HIP_WMMA=1` (Env in `.env`, seit 0.1.45) | **drin, +17–18 % Prefill, Decode neutral.** Gemessen am 2026-10-18, A/B auf gleichen Stufen: Prefill 1238/1786/3638 → **1466/2109/4242** tok/s (@49k/92k/116k), Decode-Median 61,9/60,1/59,9 → 61,4/59,5/60,3 (Streu­band). Was er tut: Prompt-Attention (QSA) läuft auf den Matrix-Kernen (`v_wmma_f32_16x16x16_f16`, FP16 hi+lo wie der CUDA-Tensor-Core-Kernel), 7,2–7,5× der portablen FP32-Kernel; mit ihm ist der Experten-Ring im Prompt-Pfad 96 statt 384 Slots (docs/AMD_HIP.md). **Achtung 1: nicht bit-identical** — upstream schaltet ihn nie automatisch ein, weil sich die Output-Bits ändern; Greedy-Text zweigt ab Token ~50 anders ab (wie CUDA-Tensor-Core-Attention). Alle „byte-identical"-Notizen gelten nur ohne ihn. **Achtung 2: upstream deklariert „gfx12 only"** (RDNA4) — unser gfx1100-Gewinn ist unbestätigtes Neuland; ein Teil könnte vom Ring-96-Effekt kommen (isolierbar mit `STRATA_PREFILL_RING=96` ohne WMMA). Log fehlerfrei, Antworten im Spot-Check korrekt. Änderung braucht `--force-recreate` (nur in `env_file`, Falle 1) |
 | `STRATA_SCORES_THREAD=1` (Env in `.env`, seit 2026-10-20) | **drin, +10 % Prefill ab ~65k Kontext, Decode neutral.** A/B am 2026-10-20 (kalt, je zwei Läufe, `ROUNDS=1`): 118.924 Tokens 1353/1359 → **1488/1490** tok/s (+10,0 %); 49.162 Tokens 1427/1434 → 1475/1479 (+3,2 %, Scorer dort aber **nicht** aktiv — der Wert ist der Rauschboden zwischen zwei Boots). Engagement steht im Log: `qsa exact thread: … nq=256 active_blocks=16385 capacity=32770`. Greift ab **16.385 Index-Blocks** (Blockgröße 4) = **> ~65.540 Prompt-Tokens**, dazu ≥64 Queries und gfx1100; darunter exakt 0 %. Scores bit-identisch (upstream: 223,7 Mio. Werte geprüft). **Achtung:** upstreams Coding-Pilot (2 Aider-Aufgaben) war im Gesamtverlauf **3,27 % langsamer**, der Pfad ging dort bewusst nicht in Produktion — bei uns nicht als A/B gemessen, also beobachten. `STRATA_SCORES_THREAD_TRACE=1` nur zur Diagnose (eine Logzeile pro Host-Thread). Die gfx1100-hipBLASLt-Tabelle ist davon unabhängig **schon automatisch aktiv** (`prefill gemm: hipBLASLt tuning enabled (26 rows, gfx1100, version 100200)`, setup.py wählt sie zur venv-Version 1.2.0) — dort gibt es nichts zu holen |
+| `--kv-resident 131072` (in `ENGINE_ARGS`, seit 2026-10-26) | **drin, zusammen mit `CONTEXT=262144`.** KV-Streaming: 131.072 KV-Zellen je QSA-Layer in der VRAM (1,80 GB), der ganze KV-Cache zusätzlich in gepinntem RAM (3,60 GB bei 262k), die freigewordene VRAM geht an die Experten. Expert-Cache **6152 → 7075** (11,68 → 13,42 GiB) gegenüber 262144 ohne Flag; 1,3 % unter dem Wert von 131072 (7170 / 13,60 GiB). A/B am selben Tag, gleicher Korpus, `ROUNDS=2`: Prefill @1k/49k/92k/116k **438/1484/2230/4755 (131072) → 579/1465/2204/4729** = ≤1,3 % (= Rauschboden), Decode-Median 66,4/54,1/60,3/60,5 → 65,3/58,3/62,2/63,1. Kalt (`ROUNDS=1`, Prompt-Cache leer): 115.443 Tokens **1457/s**, 185.638 Tokens **1459/s** — die 54k gestreamten Zellen kosten im Prefill nichts. Decode @185k warm 59,9 gegen 63,1 @115k (−5 %, Kontextlänge + Streaming). **Preis ist RAM, nicht Tempo:** `MemAvailable` 9,1 → 5,2 GiB. Setup selbst lässt das Flag **nie** setzen (`setup.py:5823`: 62 GB Modell + 3,6 GB KV + 1 > 62 GB RAM), deshalb gehört es in `ENGINE_ARGS`; `KV_STREAMING=on` würde das falsche 32768 schreiben |
 | `--batch`, `--vram-elastic` | VRAM pro Slot (Karte bei 24,4/25,75 GiB) bzw. NVIDIA-only |
 
 **Warum `spec-min-p` und die Cache-Anpassung etwas bringen und `--expert-profile` nichts:**
@@ -276,8 +325,10 @@ verworfene Tokens (`spec-min-p` hoch) und weniger Cache-Roulette (`adapt-*`) spa
 Arbeit, die die Karte am Limit kostet. Die Rangfolge der Experten ist bei 7168 von ~12000
 Experten und 86 % Hit nicht der Engpass.
 
-**Offen, nicht gemessen:** `--kv-resident N` (kostet gepinnten RAM, gibt VRAM frei) und
-`--lookup-chain K`.
+**Offen, nicht gemessen:** `--lookup-chain K`, `--prompt-cache-tail`, und ob sich die
+95 Experten, die `--kv-resident 131072` gegenüber 131072 kostet (7170 → 7075), mit
+einem expliziten `--expert-cache N` zurückholen lassen — bei 90 % Trefferquote und
+power-limitierter Karte vermutet der Betreiber nichts dahinter.
 
 ---
 

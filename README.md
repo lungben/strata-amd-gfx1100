@@ -1,8 +1,9 @@
 # Strata — Qwen3.8-Flash-Next auf AMD (Podman)
 
 Lokaler LLM-Server: **Qwen3.8-Flash-Next IQ3_S** mit [Strata](https://github.com/Niko1221/Strata)
-0.1.45 auf einer **AMD RX 7900 XTX** (gfx1100, HIP/ROCm). OpenAI-kompatible API auf
-**Port 8090**, 131072 Kontext, int8-KV-Cache, MTP, Bildverstehen über CPU-Encoder.
+0.2.6 auf einer **AMD RX 7900 XTX** (gfx1100, HIP/ROCm). OpenAI-kompatible API auf
+**Port 8090**, 262144 Kontext (131k KV-Zellen in der VRAM, der Rest des KV-Caches in RAM),
+int8-KV-Cache, MTP, Bildverstehen über CPU-Encoder.
 
 Gemessene Werte auf dieser Maschine: **~64 Token/s Decode**, 500–3400 Token/s Prefill,
 Bildangaben werden zuverlässig gelesen. Details in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
@@ -46,7 +47,7 @@ schon früher mit HTTP 200 — das entscheidende Feld ist `loaded`:
 
 ```bash
 curl -s http://127.0.0.1:8090/health
-# {"status": "ok", "max_context": 131072, "model": "qwen3.8-flash-next-iq3_s",
+# {"status": "ok", "max_context": 262144, "model": "qwen3.8-flash-next-iq3_s",
 #  "images": true, "api_key": true, "loaded": true, "service": "strata"}
 ```
 
@@ -110,17 +111,18 @@ Alles in `.env` (Vorlage und ausführliche Kommentare: `.env.example`).
 |---|---|---|
 | `API_KEY` | — | Pflicht bei LAN-Zugriff. Erzeugen: `openssl rand -hex 32` |
 | `STRATA_DATA_DIR` | `/var/lib/strata-data` | Muss auf ext4 liegen, sonst kein `O_DIRECT` |
-| `CONTEXT` | `131072` | `262144` ist möglich und getestet, kostet im mittleren Bereich den halben Prefill |
+| `CONTEXT` | `262144` | Volle trainierte Länge. Zusammen mit `--kv-resident 131072` in `ENGINE_ARGS` (KV-Streaming): 131k KV-Zellen in der VRAM, der Rest in gepinntem RAM. Ohne dieses Flag kostet 262144 im mittleren Bereich den halben Prefill |
 | `MODEL` | `IQ3_S` | Auch `Q2_0`, `IQ2_XS`, `IQ3_XXS` — andere Quantisierungen brauchen anderen Download |
 | `KV` | `int8` | KV-Cache-Quantisierung: `int8`, `q4_0` oder `k8v4`. In diesem Setup nicht durchgemessen |
 | `VISION_TOKENS` | `300` | Mehr bringt messbar nichts (siehe [docs/VISION.md](docs/VISION.md)) |
 | `PLE_IO` | `auto` | `auto` wählt `direct` wenn möglich, sonst `mmap` |
 | `REINSTALL` | `0` | Nur zum Umkonfigurieren auf `1` setzen, danach wieder auf `0` |
 
-**Konfiguration ändern** (z. B. Kontext auf 262144):
+**Konfiguration ändern** (Beispiel: zurück auf 131072 ohne KV-Streaming):
 
 ```bash
-sed -i 's/^CONTEXT=131072/#CONTEXT=131072/; s/^#CONTEXT=262144/CONTEXT=262144/' .env
+sed -i 's/^CONTEXT=262144/#CONTEXT=262144/; s/^# CONTEXT=131072/CONTEXT=131072/' .env
+sed -i 's/ --kv-resident 131072//' .env      # sonst streamt die Engine weiter
 sed -i 's/^REINSTALL=0/REINSTALL=1/' .env
 podman compose up -d
 # danach REINSTALL wieder auf 0 — sonst schreibt setup.py die Config bei jedem Start neu
@@ -190,7 +192,8 @@ Rangfolge nicht der Engpass. Upstreams 2,5–3,1× gelten für 16-GB-Karten bei 
 anteilig viel kleiner ist. Auf fremdem Traffic war die Trefferquote mit gelerntem Profil sogar
 niedriger (62 % gegen 79 %), weil es sich auf das eigene Arbeitsmuster spezialisiert. Der
 Dienst startet deshalb weiter mit dem ausgelieferten Profil; die Datei wird trotzdem
-gepflegt, denn bei 262144 (nur 6152 Experten) kann die Rangfolge eher ins Gewicht fallen.
+gepflegt, denn der Cache ist mit 7075 Experten jetzt etwas knapper als bei 131072 (7170) —
+ohne KV-Streaming wären es bei 262144 sogar nur 6152.
 
 **`--calibrate`** misst die Rechner-abhängigen Werte neu: `--pcie-frac` (Anteil der fehlenden
 Experten, die kopiert statt per CPU gerechnet werden), `--spec-min-p` (wie sicher der
@@ -234,6 +237,16 @@ Die Messung selbst merkt sich Strata zusätzlich in `settings.json`; das Image s
 (`<Datenverzeichnis>/.config/strata/settings.json`) und `setup.py` holt sie bei einem
 `REINSTALL=1` über `setup_calibration()` (`setup.py:4187`) zurück.
 
+**Gesetzt: `--kv-resident 131072` (KV-Streaming).** Bei `CONTEXT=262144` hält die Engine
+131.072 KV-Zellen je Attention-Layer in der VRAM (1,80 GB — exakt wie bei 131072) und legt
+den ganzen KV-Cache zusätzlich in gepinntem RAM; die freiwerdende VRAM geht an die
+Experten. Der Experten-Cache hält dadurch **7075 statt 6152** Experten, und der in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md) gemessene halbe Prefill bei ~96k verschwindet:
+Prefill und Decode bis 117k liegen im Messrauschen des 131072er-Betriebs, ein kalter
+185k-Prompt liest mit 1.459 Tokens/s so schnell wie ein kalter 115k-Prompt in der VRAM-Stufe
+(1.457). Gestreamt wird erst oberhalb von 131k — kürzere Unterhaltungen laufen unverändert.
+Der Preis ist RAM: 3,6 GB festgehalten, freier RAM fällt von ~9,1 auf ~5,2 GiB.
+
 **Ausgemessen und nicht gesetzt:**
 
 | Flag | Befund auf dieser Kiste |
@@ -265,6 +278,10 @@ unbekannte Werte geben 400 zurück statt still auf einen Default zu fallen.
 **In OpenCode** ist der Dienst bereits als Standard-Modell eingerichtet
 (`~/.config/opencode/opencode.jsonc`, Key in `~/.config/opencode/strata.key`).
 Auswahl in OpenCode: `/models` → `strata/qwen3.8-flash-next-iq3_s`.
+Dort steht `limit.context: 262144` — OpenCode compaktiert bei diesem Wert, nicht bei dem,
+was der Server kann. Nach einer Änderung an der Datei braucht OpenCode einen Neustart
+(`opencode service restart`); der Dienst läuft auf diesem Modell, der Neustart wirft also
+auch die eigene Sitzung.
 
 ### Open WebUI auf einem anderen Rechner
 

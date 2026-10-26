@@ -6,6 +6,10 @@ MTP-Speculative-Decoding, Vision (CPU-Encoder), erreichbar im LAN.
 
 **Stand:** 2026-10-11 · geprüft gegen Strata-Repo `main` = Tag **`v0.1.42`** (Commit `61b3fb5`, `MIN_ENGINE 0.1.42`)
 
+*Historischer Plan. Der laufende Stand ist davon abgewichen: jetzt 0.2.6 und
+**262144** Token Kontext mit KV-Streaming (`--kv-resident 131072`). Aktuell Messwerte und
+Begründung in `docs/PERFORMANCE.md`, Betriebsdetails in `AGENTS.md`.*
+
 ---
 
 ## 1. Getroffene Entscheidungen

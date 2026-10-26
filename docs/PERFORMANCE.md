@@ -262,13 +262,22 @@ bei 262.144 **den Prefill etwa halbiert**. Wer dauerhaft >100K-Kontexte verarbei
 zahlt das; wer selten über 64K kommt, zahlt fast nichts und bekommt die doppelte
 Kontextlänge als Reserve.
 
+> **Diese Messung gilt für „KV komplett in der VRAM" und ist damit überholt.** Mit
+> `--kv-resident 131072` bleibt der Expert-Cache bei 262144 so groß wie bei 131072,
+> und der halbe Prefill verschwindet — siehe [262144 mit KV-Streaming](#262144-mit-kv-streaming-der-preis-ist-ram-nicht-tempo-gemessen-2026-10-26).
+> Die Zahlen oben bleiben als Referenz für die Konfiguration ohne Streaming stehen
+> (und als Beleg dafür, dass der Preis an der Expert-Cache-Größe hängt, nicht am RAM).
+
 ### Umstellen
 
 ```bash
 cd ~/podman/strata
-# .env: CONTEXT=262144 (aktuell aktiv), REINSTALL=1 war nur zum Umschreiben noetig
-sed -i 's/^CONTEXT=262144/CONTEXT=131072/;s/^REINSTALL=1/REINSTALL=0/' .env
-podman compose up -d
+# Rueckweg auf 131072 (dann in ENGINE_ARGS auch --kv-resident 131072 entfernen):
+sed -i 's/^CONTEXT=262144/# CONTEXT=262144/;s/^# CONTEXT=131072/CONTEXT=131072/' .env
+# in ENGINE_ARGS den Eintrag "--kv-resident 131072" loeschen, sonst streamt die
+# Engine auch bei 131072 (dann aber ohne Nutzen: N == max-context)
+sed -i 's/ --kv-resident 131072//' .env
+REINSTALL=1 podman compose up -d && sed -i 's/^REINSTALL=1/REINSTALL=0/' .env
 ```
 
 `REINSTALL=1` lässt setup.py die Konfiguration neu schreiben — **ohne** die 84 GB
@@ -278,11 +287,137 @@ setzen, sonst schreibt setup.py bei jedem Start neu.
 ### Jenseits von 262144
 
 Strata kennt `--context 393216` und `524288`, beide **außerhalb der trainierten Länge**
-(262.144). Setup ergänzt dann automatisch `--rope-scaling yarn` (Standard) — die
+(262.144). Die trainierte Länge ist direkt im Modell ablesbar, nicht nur bei setup.py:
+im GGUF-Header von `…-IQ3_S-00001-of-00002.gguf` steht `qwen4exp.context_length =
+262144` (dazu `general.architecture = qwen4exp`, `rope.freq_base = 1e7`,
+`rope.dimension_count = 64`). `--max-context 262144` ist also die volle native Länge —
+es werden keine Rotary-Winkel extrapoliert, kein Qualitätsverlust. Nachlesen ohne
+zusätzliche Tools (Header bis zum KV-Ende parsen):
+
+```bash
+python3 - /var/lib/strata-data/models/IQ3_S/*00001-of-00002.gguf <<'PY'
+import struct, sys
+fh = open(sys.argv[1],'rb'); fh.read(4)
+_, _, nkv = struct.unpack('<IQQ', fh.read(20))
+def rd(t):
+    f={0:'<B',1:'<b',2:'<H',3:'<h',4:'<I',5:'<i',6:'<f',7:'<?'}
+    if t in f: return struct.unpack(f[t], fh.read(struct.calcsize(f[t])))[0]
+    if t==8:
+        n=struct.unpack('<Q', fh.read(8))[0]; return fh.read(n).decode('utf-8','replace')
+    if t==9:
+        et=struct.unpack('<I', fh.read(4))[0]; n=struct.unpack('<Q', fh.read(8))[0]
+        return [rd(et) for _ in range(n)]
+    if t==10: return struct.unpack('<Q', fh.read(8))[0]
+    if t==11: return struct.unpack('<q', fh.read(8))[0]
+    if t==12: return struct.unpack('<d', fh.read(8))[0]
+for _ in range(nkv):
+    k = rd(8); v = rd(struct.unpack('<I', fh.read(4))[0])
+    if any(s in k for s in ('context_length','rope','architecture')): print(k,'=',v)
+PY
+```
+
+Setup ergänzt bei 393216/524288 automatisch `--rope-scaling yarn` (Standard) — die
 Rotary-Winkel werden extrapoliert. Setup markiert das als *experimental*, und die
 Positionen waren nie trainiert, die Antwortqualität kann also leiden. Speicherlich
 wäre es möglich (KV 5,4 GB bei 393K, 7,2 GB bei 524K — der Expert-Cache bliebe bei
 ~9–10 GiB), aber es ist der Bereich, in dem Strata selbst keine Empfehlung gibt.
+
+---
+
+## 262144 mit KV-Streaming: der Preis ist RAM, nicht Tempo (gemessen 2026-10-26)
+
+Der obige Nachteil von 262144 sitzt **allein** in den 1.016 Experten, die aus dem
+VRAM-Cache fehlen. Strata kann den KV-Cache teilen: `--kv-resident N` hält **N
+KV-Zellen je QSA-Layer in der VRAM** und legt den **ganzen** KV-Cache zusätzlich in
+gepinnten RAM; die freigewordene VRAM geht an den Experten-Cache. Mit
+`--kv-resident 131072` bei `--max-context 262144` steht exakt die KV-Menge in der
+VRAM, die bei `CONTEXT=131072` drin lag — und ein Kontext von N Zellen oder weniger
+wird per Definition **nicht** gestreamt (Engine-Hilfe), das Verhalten bis 131k ist
+also unverändert.
+
+### Speicher
+
+| Konfiguration | KV in VRAM | KV in gepinntem RAM | Expert-Cache |
+|---|---:|---:|---|
+| `131072`, KV ganz in VRAM (Alter Stand) | 1,80 GB | — | 7170 / 13,60 GiB |
+| `262144`, KV ganz in VRAM | 3,60 GB | — | 6152 / 11,68 GiB |
+| **`262144` + `--kv-resident 131072`** | **1,80 GB** | **3,60 GB** | **7075 / 13,42 GiB** |
+
+KV-Rechnung: 13 Layern × 1.056 B = **13.728 B pro Kontext-Token** (12 QSA-Layer +
+Draft-Layer) → 1,80 GB bei 131k, 3,60 GB bei 262k. Der Experten-Slot kostet
+1,94 MiB (13,42 GiB / 7075).
+
+Betriebs-RAM: `MemAvailable` fällt von ~9,1 GiB (KV in VRAM) auf **~5,2 GiB** unter
+Last. Die 6-GB-memlock-Obergrenze (Falle 16) ist nicht das Hindernis — `cap_add:
+IPC_LOCK` umgeht sie.
+
+### A/B am selben Tag, gleicher Korpus, `tests/bench-context.py`, `ROUNDS=2`
+
+Stufen aufsteigend, also mit Prefix-Reuse ab der zweiten Stufe (wie immer in dieser
+Doku; absolute Werte deshalb nur innerhalb eines Arms vergleichbar):
+
+| Kontext | Prefill 131072 | Prefill 262144 + Streaming | Decode 131072 | Decode 262144 + Streaming |
+|---|---:|---:|---:|---:|
+| 999 | 438/s | 579/s | 66,4 | 65,3 |
+| 49.162 | 1.484/s | 1.465/s (−1,3 %) | 54,1 | 58,3 |
+| 91.827 | 2.230/s | 2.204/s (−1,2 %) | 60,3 | 62,2 |
+| 115.443 | 4.755/s | 4.729/s (−0,5 %) | 60,5 | 63,1 |
+| 185.638 | — (Kontext zu klein) | 3.713/s | — | 59,9 |
+
+Prefill-Deltas liegen im Rauschboden zwischen zwei Boots (vgl. `STRATA_SCORES_THREAD`:
+49k ±3 % von Boot zu Boot). Die Decode-Werte der Streaming-Stufe sind durchweg
+leicht höher — bei nur zwei Runden pro Stufe und der bekannten Cache-Churn der
+Ersten Runde (21–46 tok/s vor der zweiten) ist das Streuband, kein Gewinn.
+
+**Kalte Prompts** (jeweils frischer Container, Prompt-Cache leer, `ROUNDS=1`):
+
+| Prompt | gelesen | Prefill | Hinweis |
+|---|---:|---:|---|
+| 115.443 | 79,2 s | **1.457/s** | komplett innerhalb des 131k-Fensters, wie früher |
+| 185.638 | 127,2 s | **1.459/s** | 54.566 Zellen über dem Fenster, aus RAM |
+
+Der Sprung über die Streaming-Grenze kostet im Prefill **nichts** messbar. Im Log
+während des 185k-Lesens: Experten-Cache 54,1 % Treffer (kalter Cache, deshalb die
+eine niedrige Decode-Runde danach 34,6), der Folge-Request mit Prompt-Cache:
+4 s Lesen, 57,8 tok/s bei 90,1 % Trefferquote.
+
+**Einordnung:** Das bestätigt upstream — der KV-Block-Cache in der VRAM ist pro GiB
+fast wertlos (`docs/RESEARCH_RUNS.md`, 262k-Kontext: `--kv-resident 8192 / 32768 /
+131072` → 29,54 / 29,46 / 29,49 tok/s bei 92,6 / 94,5 / 95,7 % Block-Hit), und der
+KV-Read läuft über den Loan/Prefetch. Auf AMD läuft der Pfad bei RX 6900 XT und
+2× MI50 mit `--kv-resident 32768`, und ein Community-Bench auf **derselben Karte**
+(RX 7900 XTX) nutzt ihn ebenfalls.
+
+### Umstellen
+
+```bash
+cd ~/podman/strata
+# .env: CONTEXT=262144 und in ENGINE_ARGS: --kv-resident 131072
+# ein einmaliges REINSTALL=1 fuer --max-context, danach REINSTALL=0
+podman compose up -d
+```
+
+`--kv-resident` gehört in `ENGINE_ARGS` (überlebt jeden Start, Fallen 9 und 1),
+**nicht** in die Config-`args` von Hand. `setup.py` setzt das Flag nämlich **nie**
+von selbst: `kv_streaming_wanted()` (`setup.py:5823`) verlangt
+`ram >= 62 GB (IQ3_S) + 3,6 GB KV + 1` und der PC hat 62 — im Log steht
+`KV streaming off: it needs ~3.6 GB of RAM beside the ~62 GB IQ3_S uses`.
+`KV_STREAMING=on` in `.env` funktioniert zwar (entrypoint.sh gibt es als
+`--kv-streaming` an setup.py weiter), schreibt aber das Setup-Default **32768**,
+nicht 131072 — das ENGINE_ARGS-Flag gewinnt dann zwar, aber verwirrend.
+
+**Nicht vergessen:** OpenCode begrenzt das Modell in
+`~/.config/opencode/opencode.jsonc` über `limit.context`. Solange dort 131072 steht,
+compaktet OpenCode bei 131k, egal was der Server kann. Ist jetzt auf **262144** gesetzt
+(`providers.strata.models.qwen3.8-flash-next-iq3_s.limit.context`); wirksam wird das erst
+nach `opencode service restart` — und der Dienst läuft auf genau diesem Modell, der
+Neustart wirft also auch die eigene Session.
+
+### Nicht geprüft
+
+Ob 262144 + Streaming die **Antwortqualität** im Bereich >131k hält, ist eine andere
+Frage als Tempo: 262144 ist die trainierte Länge, der KV bleibt int8 — es ändert
+sich nur der Speicherort. Nadeltests über 131k hinweg wurden nicht gefahren.
 
 ---
 
