@@ -1,7 +1,8 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.2.6 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 131072 Kontext,
-int8-KV, MTP, Vision per CPU-Encoder. Port **8090**. AMD RX 7900 XTX (gfx1100) über HIP.
+Strata 0.2.11 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 262144 Kontext
+mit KV-Streaming, int8-KV, MTP, Vision per CPU-Encoder. Port **8090**.
+AMD RX 7900 XTX (gfx1100) über HIP.
 
 ## Befehle
 
@@ -240,6 +241,15 @@ zuerst), ist aber verwirrend. Nachweis, dass Streaming wirklich aktiv ist: es gi
 **keine** Logzeile; sichtbar ist es an der Expert-Cache-Größe beim Start
 (`filling the GPU's expert cache (7075 experts, 13.42 GiB of VRAM)` bei 262144 —
 ohne Flag wären es 6152/11,68 GiB) und an `MemAvailable`, das um die KV-Größe sinkt.
+Der Marker-Wert ist Versionsabhängig (0.2.11: 7001/13,28 GiB, 0.2.6: 7133/13,53 GiB) —
+die Größenordnung entscheidet, nicht die exakte Zahl.
+**Nachtrag 2026-11-06 (0.2.11):** Die RAM-Regel ist gelockert — `kv_streaming_need_gb()`
+(`setup.py:6432`) nimmt jetzt das Minimum aus `ram_gb + kv + 1` (66,6) und
+`arena_gb + 10 + kv` (**63,9**); der PC meldet 65,0 GB, die Hürde ist also **erfüllt**.
+`setup.py` schreibt dann aber hartkodiert `--kv-resident 32768` (`setup.py:11032`), nicht
+131072 — ENGINE_ARGS bleibt also Pflicht und gewinnt auch (entrypoint entfernt gleiche
+Flags zuerst). Neu ist nur, dass der Setup-Lauf das Flag überhaupt setzt; Verwirrung
+zwischen `KV_STREAMING=on` und ENGINE_ARGS bleibt.
 
 **19. OpenCode Compaktiert bei `limit.context`, nicht bei dem, was der Server kann.**
 `~/.config/opencode/opencode.jsonc` → `providers.strata.models…limit.context` war auf
@@ -442,6 +452,54 @@ hipBLASLt-Tuning-Zeile erscheint in 0.2.6 nicht mehr im Log; Fehlen heißt nicht
 deaktiviert — Nachweis läuft über Tempo (92k-Prefill 2189/s ≈ Alt-Wert; ohne WMMA wären
 es ~1750/s) und über Format-Strings im Engine-Binary. Altes Bild als
 `localhost/strata:0.2.1-ab` vorgehalten.
+
+Gemessen am **2026-11-06 beim Sprung 0.2.6 → 0.2.11** (Engine 0.1.57; das
+0.2.6-Image meldete in `engine/BUILD.json` übrigens **0.1.51**, nicht 0.1.50): Build wieder
+über compose, bereit nach **30–35 s**, Config/ENGINE_ARGS/Kalibrierwerte unverändert,
+hipBLASLt-Tabelle weiter auf `gfx1100-hipblaslt-100200.txt` (der ROCm-Pin ist identisch:
+`ROCM_VERSION_DEFAULT 7.10.0a20251120` in setup.py 0.2.6 **und** 0.2.11 — die neue
+Community-Tabelle `gfx1100-hipblaslt-100500.txt` braucht ROCm 7.13 und ist ein separates
+Experiment). Vision 4/4. Pillow 13.0.0 ist drin (`pip show pillow`). Neu im Log, beides
+ungefährlich: `Drafting: MTP (the DFlash2 drafter isn't downloaded yet)` und
+`engine priority: nice +5`.
+
+**Erster Sprung mit messbarer Regression auf gfx1100 — Prefill −3,2 … −4,0 %, Decode
+neutral.** A/B gegen das alte Image am selben Tag, selber Container, gleiche Stufen, kalt
+(`ROUNDS=1`), Arme alternierend, je zwei Läufe (Streuung *innerhalb* eines Arms < 0,3 %):
+
+| Stufe | 0.2.6 (0.1.51) | 0.2.11 (0.1.57) | Δ |
+|---|---|---|---|
+| Prefill 49k | 1464 / 1467 | 1419 / 1417 | −3,2 % |
+| Prefill 92k | 2192 / 2192 | 2120 / 2089 | −4,0 % |
+| Prefill 115k (Prefix-Reuse) | 4730 / 4731 | 4569 / 4572 | −3,4 % |
+| Decode 1k/49k/92k/115k | 64,8–67,3 / 58–65 / 61 / 62–65 | 60–65 / 56–61 / 61 / 60–62 | neutral (im Streuband) |
+
+Zwei Erklärungen sind **ausgeschlossen**, beide nachgemessen: (a) der kleinere
+Expert-Cache (auto: 7133/13,53 GiB alt gegen 7001/13,28 GiB neu — 132 Experten, 196 MiB,
+passt verdächtig zur neuen 256-MiB-Rückstellung für „late allocations"). Mit
+`--expert-cache 7075` in ENGINE_ARGS füllt die Engine **7221 Experten / 13,69 GiB** und ist
+damit größer als je zuvor — der Prefill ändert sich nicht (1392/2122/4596 = Rauschen).
+(b) `STRATA_DEFAULTS=026` (upstreams „altes Verhalten"-Schalter) stellt die
+Cache-Größe wieder auf 7133, der Prefill bleibt aber 4 % darunter. Die Differenz steckt
+also in den Kernels 0.1.52–0.1.57, nicht in einem schaltbaren Default. Bewusst **angenommen**:
+Der Verlust wiegt kleiner als die Gegenleistung (#4677 behaltene Prompt-Caches bei langen
+Unterhaltungen auf Linux/HIP: 4/16 → 0/16 Fallbacks, #2518 83 % → 100 % gehaltener Prefix,
+Tool-Call-Härtung, Pillow-Sicherheitsfix). **Wer das Geld zurückwill:** Bild
+`localhost/strata:0.2.6-ab` ist vorgehalten, `image:` in `compose.yaml` umstellen +
+`up -d --force-recreate` (compose.yaml-Änderung recreatet zuverlässig, Falle **1**).
+
+**Zwei Build-Fallen in diesem Sprung:** `setup.sh` ist ab v0.2.11 **nicht mehr im Repo** —
+das harte `chmod +x setup.sh` im Containerfile hätte den Build abbrechen lassen (jetzt mit
+Existenzprüfung, wie bei `docker-entrypoint.sh` seit 0.2). Und `strata_control/drafting.py`:
+Der Konfig-Key `drafting` fehlt bei uns → `auto`, und Auto will auf gfx1100 DFlash2
+(Einstufung **„untested"**, getestet sind nur sm_120/121, gfx1151, gfx1201, arc_a). Ohne
+lokalen Pack entscheidet `decide()` auf **NOT_DOWNLOADED → MTP**, es bleibt also alles beim
+MTP. DFlash2 wäre trotzdem einen Versuch wert (IQ3_S: +8,4 %/+4,0 % Decode auf Strix Halo,
++7,9 % greedy auf RTX PRO 5000): 1,2 GB von Hugging Face + Pack lokal bauen. Preis:
+`--spec-min-p` ist MTP-only und wird dann **aus den args gestrichen**, `--spec` wird durch
+das DFlash2-Fenster ersetzt, ein Request gleichzeitig, und #5153 (Snapshot-Fehler ohne MTP)
+ist offen. VRAM spart es kaum — die Planungsgrößen sind mtp 1082 MiB gegen dflash2 890 MiB;
+die 5,2 GB sind **Disk**.
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die

@@ -423,13 +423,16 @@ podman compose up -d
 ```
 
 `--kv-resident` gehört in `ENGINE_ARGS` (überlebt jeden Start, Fallen 9 und 1),
-**nicht** in die Config-`args` von Hand. `setup.py` setzt das Flag nämlich **nie**
-von selbst: `kv_streaming_wanted()` (`setup.py:5823`) verlangt
-`ram >= 62 GB (IQ3_S) + 3,6 GB KV + 1` und der PC hat 62 — im Log steht
+**nicht** in die Config-`args` von Hand. Bis 0.2.6 setzte `setup.py` das Flag nämlich **nie**
+von selbst: `kv_streaming_wanted()` (`setup.py:5823`) verlangte
+`ram >= 62 GB (IQ3_S) + 3,6 GB KV + 1` und der PC hat 62 — im Log stand
 `KV streaming off: it needs ~3.6 GB of RAM beside the ~62 GB IQ3_S uses`.
+Seit 0.2.11 gilt `kv_streaming_need_gb()` (`setup.py:6432`) = Minimum aus 66,6 und
+`arena_gb + 10 + kv` = **63,9 GB** — die Hürde ist erfüllt, Setup setzt das Flag jetzt
+von selbst, aber mit dem hartkodierten Default **32768**, nicht 131072
+(`setup.py:11032`). ENGINE_ARGS bleibt also Pflicht (das Flag dort gewinnt).
 `KV_STREAMING=on` in `.env` funktioniert zwar (entrypoint.sh gibt es als
-`--kv-streaming` an setup.py weiter), schreibt aber das Setup-Default **32768**,
-nicht 131072 — das ENGINE_ARGS-Flag gewinnt dann zwar, aber verwirrend.
+`--kv-streaming` an setup.py weiter), schreibt aber ebenfalls **32768** — verwirrend, aber wirkungslos.
 
 **Nicht vergessen:** OpenCode begrenzt das Modell in
 `~/.config/opencode/opencode.jsonc` über `limit.context`. Solange dort 131072 steht,
@@ -443,6 +446,52 @@ Neustart wirft also auch die eigene Session.
 Ob 262144 + Streaming die **Antwortqualität** im Bereich >131k hält, ist eine andere
 Frage als Tempo: 262144 ist die trainierte Länge, der KV bleibt int8 — es ändert
 sich nur der Speicherort. Nadeltests über 131k hinweg wurden nicht gefahren.
+
+---
+
+## Update 0.2.6 → 0.2.11: Prefill −3,4 %, Decode neutral (gemessen 2026-11-06)
+
+Erster Update-Sprung, der auf dieser Karte **Tempo kostet**. A/B gegen das alte Image
+(`localhost/strata:0.2.6-ab`), selber Container, selber Korpus, kalt (`ROUNDS=1`), Arme
+alternierend (alt–neu–alt–neu), Stage-Streuung innerhalb eines Arms < 0,3 %:
+
+| | Engine | Prefill 49k | Prefill 92k | Prefill 115k* | Decode-Median |
+|---|---|---|---|---|---|
+| 0.2.6 (Alt) | 0.1.51 | **1464 / 1467** | **2192 / 2192** | **4730 / 4731** | 64,8 / 58–65 / 61 / 62–65 |
+| 0.2.11 (Neu) | 0.1.57 | 1419 / 1417 | 2120 / 2089 | 4569 / 4572 | 60–65 / 56–61 / 61 / 60–62 |
+| Δ | | **−3,2 %** | **−4,0 %** | **−3,4 %** | neutral (Streuband) |
+
+\* 115k beginnt mit dem Korpus der 92k-Stufe, enthält also Prefix-Reuse — für beide Arme gleich.
+Decode ist der warme `max_tokens=400`-Lauf pro Stufe; die erste Runde jeder Stufe ist durch die
+eigene OpenCode-Sitzung auf dem Modell kontaminiert (20–48 tok/s), deshalb Median-Spannen.
+
+**Zwei naheliegende Erklärungen wurden nachgemessen und sind es nicht:**
+
+| Versuch | Expert-Cache beim Start | Prefill 49k / 92k / 115k |
+|---|---|---|
+| 0.2.11, `--expert-cache auto` | 7001 Experten / 13,28 GiB | 1417 / 2089 / 4572 |
+| 0.2.11, `--expert-cache 7075` | **7221 / 13,69 GiB** (größter Wert bisher) | 1392 / 2122 / 4596 = Rauschen |
+| 0.2.11, `STRATA_DEFAULTS=026` | 7133 / 13,53 GiB (Alt-Wert) | 1389 / 2108 / 4579 |
+| 0.2.6, auto (Referenz) | 7133 / 13,53 GiB | 1467 / 2192 / 4731 |
+
+Der kleinere Automatik-Cache (132 Experten, 196 MiB — verdächtig nah an der neuen
+256-MiB-Rückstellung für „late allocations" aus 0.2.11) ist also **nicht** die Ursache, und
+upstreams Default-Rückkehr `STRATA_DEFAULTS=026` holt das Tempo nicht zurück. Die
+Differenz steckt in den Prefill-Kernels der Engine 0.1.52 … 0.1.57; für gfx1100 schreibt
+upstream zu diesen Versionen nichts (die Geschwindigkeitsarbeit heißt RDNA4/CUDA/Intel).
+
+**Entscheidung: trotzdem drin.** Kaufpreis 3–4 % Prefill, Gegenleistung sind die
+Betriebsfixes, die im OpenCode-Alltag eher mehr als 4 % ausmachen: #4677 (verworfene
+Fortsetzungen langer Unterhaltungen, Linux/HIP 4/16 → 0/16), #2518 (gehaltener Prefix
+83 % → 100 %), Tool-Call-Härtung (0.2.8: 92,9 % → 98,3 % gelesene Calls; #4701/#5040
+abgeschnittene Datei-Argumente), memlock-Softlimit (#4671) und der Pillow-Sicherheitsfix
+(GHSA-78g4-xqwv-q3g8). Rückweg: `image: localhost/strata:0.2.6-ab` in `compose.yaml` +
+`up -d --force-recreate`.
+
+**Weitere Nachweise am neuen Stand:** Vision 4/4, `/health` nach 30–35 s, Engine-Version
+über `engine/BUILD.json` (nicht über `--version`), hipBLASLt-Tabelle unverändert
+`gfx1100-hipblaslt-100200.txt` (ROCm-Pin `7.10.0a20251120` in beiden Versionen identisch),
+Pillow 13.0.0, MTP-Anahme in der Sitzung 974/1761 Drafts, GPU bei 327/327 W (power-limitiert).
 
 ---
 
