@@ -271,6 +271,60 @@ print("ENGINE_ARGS gesetzt: " + " ".join(want))
 PY
 fi
 
+# --- VRAM_RESERVE_MIB: die Ruecklage, die die Karte fuer andere Programme frei haelt ----
+# setup.py merkt sich den Wert als "user_args" in der Config und schreibt ihn bei JEDEM
+# Start zurueck ("the person's own value: kept by every later setup run and start",
+# setup.py:7577). Die .env-Variable ist auf diesem Weg ein Blindgaenger: gemessen
+# 2026-11-06 - ENGINE_ARGS --vram-reserve-mib 2048 -> Engine lief mit 3072, und
+# VRAM_RESERVE_MIB=2048 in der .env ohne REINSTALL=1 ebenfalls mit 3072 (der Wert
+# erreicht setup.py nur im Setup-Zweig, entrypoint.sh:48). Also setzt entrypoint.sh
+# args UND user_args, damit die .env die einzige Wahrheit bleibt.
+#
+# Messwerte dieser Kiste (2026-11-06, 92k/115k, ROUNDS=2):
+#   3072 MiB -> 6940-6972 Experten (13,2 GiB), Prefill 1397-1404 / 4562-4569, frei 2,1 GiB
+#   2048 MiB -> 7502 Experten (14,2 GiB), Prefill 1381-1387 / 4507,           frei 0,8 GiB
+#   1536 MiB -> 7767 Experten (14,7 GiB), Prefill 1377 / 4529,                frei 0,3 GiB
+# Kleinere Ruecklage holt +12 % Experten und +1,4 Prozentpunkte Trefferquote, aber kein
+# messbares Tempo - und der Puffer faellt unter den Bedarf von X plus einem Monitor
+# (Grundpegel der dGPU im gestoppten Zustand: 949 MiB). Deshalb bleibt 3072.
+if [ -n "${VRAM_RESERVE_MIB:-}" ]; then
+    .venv/bin/python - "$cfg" "$VRAM_RESERVE_MIB" <<'PY'
+import json, os, sys
+
+path, mib = sys.argv[1], sys.argv[2].strip()
+if not mib.isdigit():
+    print(f"VRAM_RESERVE_MIB: '{mib}' ist keine Zahl - uebersprungen")
+    sys.exit(0)
+try:
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+except (OSError, ValueError) as exc:
+    print(f"VRAM_RESERVE_MIB: Config nicht lesbar ({exc}) - uebersprungen")
+    sys.exit(0)
+
+def put(args):
+    if not args:
+        return False
+    if "--vram-reserve-mib" in args:
+        i = args.index("--vram-reserve-mib") + 1
+        if args[i] == mib:
+            return False
+        args[i] = mib
+    else:
+        args.extend(["--vram-reserve-mib", mib])
+    return True
+
+changed = put(cfg.get("args")) | put(cfg.get("user_args")) | put(cfg.get("args_written"))
+if not changed:
+    sys.exit(0)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=1)
+os.replace(tmp, path)
+print(f"VRAM-Ruecklage gesetzt: {mib} MiB (args + user_args)")
+PY
+fi
+
 # --- DRAFTING: MTP oder DFlash2 ----------------------------------------------------
 # Seit 0.2.10 gibt es neben dem MTP-Layer den kleineren DFlash2-Drafter. Entschieden
 # wird ueber den Config-Schluessel "drafting": auto | mtp | dflash2 | off, Default

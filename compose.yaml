@@ -52,7 +52,12 @@ services:
       # Danach wieder auf 0 setzen, sonst misst jeder Start neu. Wie ENGINE_ARGS nur
       # wegen des Recreate-Triggers hier (siehe Kommentar unten).
       CALIBRATE: "${CALIBRATE:-0}"
-      VRAM_RESERVE_MIB: "3072" # schuetzt den Desktop-Compositor vor dem OOM-Killer (#560/#516)
+      # Schuetzt den Desktop-Compositor vor dem OOM-Killer (#560/#516). Als Variable,
+      # damit ein Test ueber die .env reicht (compose-Änderung recreatet ohnehin, Falle 1).
+      # Achtung: dieser Flag NICHT in ENGINE_ARGS setzen - setup.py schreibt ihn aus
+      # VRAM_RESERVE_MIB selbst und gewinnt dann gegen ENGINE_ARGS (gemessen 2026-11-06:
+      # Config zeigte 2048, die Engine lief mit 3072).
+      VRAM_RESERVE_MIB: "${VRAM_RESERVE_MIB:-3072}"
       # auto = direct, wenn das Dateisystem O_DIRECT kann, sonst mmap.
       # Auf ecryptfs (verschluesseltes Home) MUSS mmap sein - sonst startet die Engine nicht.
       PLE_IO: "${PLE_IO:-auto}"

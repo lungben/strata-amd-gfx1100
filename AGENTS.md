@@ -277,6 +277,34 @@ zunächst aus ENGINE_ARGS und prüft, ob es ruhig wird.
 
 ---
 
+**21. `VRAM_RESERVE_MIB` aus der `.env` ist ein Blindgänger — setup.py merkt sich seinen eigenen Wert.**
+Der Flag steckt als `user_args` in der Config (`["--vram-reserve-mib","3072"]`), und setup.py
+schreibt ihn bei **jedem** Start und jedem Setup-Lauf zurück („the person's own value: kept by
+every later setup run and start", `setup.py:7577`). Nachgemessen 2026-11-06: `--vram-reserve-mib
+2048` in ENGINE_ARGS → die Config zeigte 2048, die **Engine lief mit 3072**; `VRAM_RESERVE_MIB=2048`
+in der `.env` ohne `REINSTALL=1` → ebenfalls 3072 (der Wert erreicht setup.py nur im Setup-Zweig,
+`entrypoint.sh:48`). Auch `compose.yaml` hatte den Wert hartkodiert, war aus der `.env` also gar
+nicht erreichbar. Jetzt: `compose.yaml` referenziert `${VRAM_RESERVE_MIB:-3072}` (Recreate-Trigger,
+Falle 1) und entrypoint.sh setzt **args + user_args + args_written** der Config bei jedem Start.
+Wer den Wert testet, prüfe immer die Engine-argv, nicht die Config:
+`podman exec strata-iq3s bash -lc 'tr "\0" " " < /proc/$(pgrep -f "engine/strata --" | head -1)/cmdline'`.
+
+**Was die Rücklage kostet (gemessen 2026-11-06, 92k/115k, `ROUNDS=2`):**
+
+| Rücklage | Expert-Cache | Trefferquote | Prefill 92k / 115k | Decode | freier VRAM nach dem Bench |
+|---|---|---|---|---|---|
+| **3072** (drin) | 6940–6972 / 13,2 GiB | 94,5–94,8 % | 1397–1404 / 4562–4569 | 61–63 | 2185 MiB |
+| 2048 | 7502 / 14,2 GiB | 95,3–96,1 % | 1381–1387 / 4507 | 61–62 | 769 MiB |
+| 1536 | 7767 / 14,7 GiB (+12 %) | 96,0–96,2 % | 1377 / 4529 | 61–62 | 344 MiB |
+
+Senken holt **+12 % Experten und +1,4 Prozentpunkte Trefferquote, aber kein Tempo** — die Karte ist
+power-limitiert (323/327 W) und der Prefill in dieser Größenordnung nicht experten-limitiert.
+Grundpegel der dGPU im gestoppten Zustand (X + ein Monitor): **949 MiB**. Bei 1536 bleiben nach
+einem Bench nur 344 MiB frei — unter dem X-Bedarf, genau der Bereich von #2065 (Auslagern nach RAM,
+Decode auf wenige tok/s) und Falle 14. **3072 bleibt.**
+
+---
+
 ## Hardware- und Betriebsgrenzen
 
 **Datenverzeichnis muss auf ext4 liegen, nicht im ecryptfs-Home.**
@@ -344,6 +372,7 @@ A/B jeweils mit `tests/perf.py … 49152 400`; Ausgangswert Prefill **1192** / D
 | `STRATA_SCORES_THREAD=1` (Env in `.env`, seit 2026-10-20) | **drin, +10 % Prefill ab ~65k Kontext, Decode neutral.** A/B am 2026-10-20 (kalt, je zwei Läufe, `ROUNDS=1`): 118.924 Tokens 1353/1359 → **1488/1490** tok/s (+10,0 %); 49.162 Tokens 1427/1434 → 1475/1479 (+3,2 %, Scorer dort aber **nicht** aktiv — der Wert ist der Rauschboden zwischen zwei Boots). Engagement steht im Log: `qsa exact thread: … nq=256 active_blocks=16385 capacity=32770`. Greift ab **16.385 Index-Blocks** (Blockgröße 4) = **> ~65.540 Prompt-Tokens**, dazu ≥64 Queries und gfx1100; darunter exakt 0 %. Scores bit-identisch (upstream: 223,7 Mio. Werte geprüft). **Achtung:** upstreams Coding-Pilot (2 Aider-Aufgaben) war im Gesamtverlauf **3,27 % langsamer**, der Pfad ging dort bewusst nicht in Produktion — bei uns nicht als A/B gemessen, also beobachten. `STRATA_SCORES_THREAD_TRACE=1` nur zur Diagnose (eine Logzeile pro Host-Thread). Die gfx1100-hipBLASLt-Tabelle ist davon unabhängig **schon automatisch aktiv** (`prefill gemm: hipBLASLt tuning enabled (26 rows, gfx1100, version 100200)`, setup.py wählt sie zur venv-Version 1.2.0) — dort gibt es nichts zu holen |
 | `--kv-resident 131072` (in `ENGINE_ARGS`, seit 2026-10-26) | **drin, zusammen mit `CONTEXT=262144`.** KV-Streaming: 131.072 KV-Zellen je QSA-Layer in der VRAM (1,80 GB), der ganze KV-Cache zusätzlich in gepinntem RAM (3,60 GB bei 262k), die freigewordene VRAM geht an die Experten. Expert-Cache **6152 → 7075** (11,68 → 13,42 GiB) gegenüber 262144 ohne Flag; 1,3 % unter dem Wert von 131072 (7170 / 13,60 GiB). A/B am selben Tag, gleicher Korpus, `ROUNDS=2`: Prefill @1k/49k/92k/116k **438/1484/2230/4755 (131072) → 579/1465/2204/4729** = ≤1,3 % (= Rauschboden), Decode-Median 66,4/54,1/60,3/60,5 → 65,3/58,3/62,2/63,1. Kalt (`ROUNDS=1`, Prompt-Cache leer): 115.443 Tokens **1457/s**, 185.638 Tokens **1459/s** — die 54k gestreamten Zellen kosten im Prefill nichts. Decode @185k warm 59,9 gegen 63,1 @115k (−5 %, Kontextlänge + Streaming). **Preis ist RAM, nicht Tempo:** `MemAvailable` 9,1 → 5,2 GiB. Setup selbst lässt das Flag **nie** setzen (`setup.py:5823`: 62 GB Modell + 3,6 GB KV + 1 > 62 GB RAM), deshalb gehört es in `ENGINE_ARGS`; `KV_STREAMING=on` würde das falsche 32768 schreiben |
 | `--batch`, `--vram-elastic` | VRAM pro Slot (Karte bei 24,4/25,75 GiB) bzw. NVIDIA-only |
+| `VRAM_RESERVE_MIB` senken (2048 / 1536) | **geprüft, bleibt auf 3072** (2026-11-06). Senken gibt VRAM frei an die Experten: 6940–6972 → 7502 → 7767 (13,2 → 14,2 → 14,7 GiB), Trefferquote 94,5 → 96,1 %. **Tempo bleibt gleich** (Prefill 92k/115k: 1397–1404/4562–4569 gegen 1381–1387/4507 gegen 1377/4529 = Rauschen), weil die Karte power-limitiert ist (323/327 W) und der Prefill hier nicht experten-limitiert ist. Preis ist der Puffer: frei nach dem Bench 2185 → 769 → **344 MiB**, während X plus ein Monitor 949 MiB Grundpegel braucht (Falle 21) |
 | Fork `nicejunjie/Strata-rdna3` | **nicht übernommen, aber geprüft (2026-11-06).** Private Anpassung an Upstream v0.2.4.1 (bei uns läuft 0.2.11), ein Autor, 71 Sterne, MIT. Von seinen 45 Env-Schaltern kennt unser Engine-Binary (0.1.57) **28 bereits** — der Großteil seines Kernel-Arbeitens ist längst in upstream drin (WMMA-Prompt-Attention, GDN-chunked, PF_FUSED, HC_UPMIX, QFUSE, PA_FAST …). Fork-eigen sind 17, davon fast alle **Zwei-Karten**-Pfade (`--tensor-parallel 2`, `STRATA_TP_*`, `STRATA_DP_PREFILL`) oder k-quant-spezifisch (`STRATA_RDNA_Q6K`, `MMQ_TILE_ROWS` — wir laufen IQ3). Nachgemessen auf unserer Kiste (92k/115k, `ROUNDS=2`): `STRATA_SELECT_WMMA=1` +2,4 % Prefill @92k (1397 → 1431/1430), @115k neutral; `STRATA_ENGINE_NICE=0` neutral (1395/4551 gegen 1397/4532) — der Start-/Betriebs-Nachteil, den der Fork mit nice +5 meldet, tritt hier nicht auf; **nice +5 bleibt drin** (schützt den Desktop). Nicht übertragbar: sein `--vram-reserve-mib 512` + `--kv-resident 32768` (mehr Expert-Cache aus der VRAM) — bei uns Monitore an der Karte hängen, 3072 ist gesetzt (Falle 14). Seine Tabagens sind nicht vergleichbar: Codetexte (Annahme 79 % gegen 61 % Prosa, +15–37 % Decode), `presence_penalty 0`, 16-Kern-9950X3D2. Details `docs/PERFORMANCE.md`, Abschnitt „Fork Strata-rdna3" |
 
 **Warum `spec-min-p` und die Cache-Anpassung etwas bringen und `--expert-profile` nichts:**

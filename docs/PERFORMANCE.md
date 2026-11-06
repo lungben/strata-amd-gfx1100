@@ -581,6 +581,47 @@ nichts, was nicht schon in 0.2.11 wäre; er ist zudem sieben Upstream-Releases a
 eigenen Engine-Build bedeuten (rocWMMA-Header `1ab208f4`, `-DSTRATA_MMQ_KQUANTS=ON`) ohne die
 Fixes, wegen derer wir 0.2.11 genommen haben (#4677 Prompt-Caches, Tool-Call-Härtung, Pillow).
 
+### VRAM-Rücklage: 3072 MiB ist zu viel für die Sicherheit, aber richtig für die Karte (gemessen 2026-11-06)
+
+Ausgangspunkt: Ein Monitor hängt an der iGPU (`card2`, `DP-4`), einer an der 7900 XTX (`card1`,
+`DP-1`) — die Karte bleibt für Spiele. Ist die Rücklage von 3072 MiB damit zu groß?
+
+**Der echte Bedarf ist klein.** Im gestoppten Zustand gemessen: die dGPU belegt mit X, Compositor
+und einem Monitor **949 MiB** von 24.560 MiB. Die Rücklage ist also gut das Dreifache dessen, was
+der Desktop auf dieser Karte hält.
+
+**Sie kostet aber nichts an Tempo.** Drei Stufen, identischer Korpus, `ROUNDS=2`, je ein Lauf:
+
+| Rücklage | Expert-Cache beim Start | Trefferquote (warm) | Prefill 92k / 115k | Decode 92k / 115k | freier VRAM nach dem Bench |
+|---|---|---|---|---|---|
+| **3072** (aktuell) | 6940–6972 / 13,2 GiB | 94,5–94,8 % | 1397–1404 / 4562–4569 | 60,8–62,1 / 61,7–62,5 | 2185 MiB |
+| 2048 | 7502 / 14,2 GiB | 95,3–96,1 % | 1381–1387 / 4507 | 60,9–62,1 / 61,7 | 769 MiB |
+| 1536 | 7767 / 14,7 GiB (**+12 %**) | 96,0–96,2 % | 1377 / 4529 | 61,5–62,3 / 62,3 | **344 MiB** |
+
+Die Experten werden also tatsächlich mehr (+12 %) und die Trefferquote steigt um 1,4 Punkte —
+**der Durchsatz bleibt im Rauschboden**. Grund: die Karte sitzt beim Decode bei 323 von 327 W
+(power-limitiert), und der Prefill ist in dieser Cache-Größenordnung nicht experten-limitiert
+(upstream zeigt den Effekt erst, wenn der Cache **halbiert** wird, ab ~96k Kontext).
+
+**Und der Preis ist real:** bei 1536 bleiben nach einem Bench nur 344 MiB frei — unter dem
+gemessenen X-Bedarf von 949 MiB. Das ist der Bereich, vor dem die Engine selbst warnt
+(„only N MiB of VRAM free … the driver can page GPU memory to system RAM, decode falls to a few
+tok/s", #2065) und in dem ein GPU-Hang den Desktop mitnimmt (Falle 14). **3072 bleibt.**
+Sinnvoll wäre eine Senkung nur, wenn **beide** Monitore an der iGPU hängen — dann fällt der
+dGPU-Grundpegel auf nahe null, und die frei werdenden ~2,5 GiB gehen in die Experten.
+
+**Nebenbefund (Falle 21):** dieser Wert war aus der `.env` gar nicht zu ändern. `compose.yaml`
+hatte `VRAM_RESERVE_MIB: "3072"` hartkodiert, und selbst als Variable gewinnt setup.py: der Wert
+steht als `user_args` in der Config und wird bei jedem Start zurückgeschrieben (`setup.py:7577`).
+Nachgewiesen: `--vram-reserve-mib 2048` in ENGINE_ARGS → Config 2048, **Engine 3072**; `.env` ohne
+`REINSTALL=1` → ebenfalls 3072. Jetzt schreibt entrypoint.sh bei jedem Start `args` **und**
+`user_args`. Kontrolle immer über die Engine-argv, nicht über die Config:
+
+```
+podman exec strata-iq3s bash -lc 'tr "\0" " " < /proc/$(pgrep -f "engine/strata --" | head -1)/cmdline' \
+  | grep -oE "\-\-vram-reserve-mib [0-9]+"
+```
+
 ### Temperatur 0 ist auf dieser Maschine nicht reproduzierbar (gemessen 2026-11-06)
 
 Ausgelöst durch die Frage „ändert DFlash2 den Text?". Drei feste Prompts (220 Tokens,
