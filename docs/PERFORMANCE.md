@@ -519,6 +519,68 @@ entrypoint.sh schreibt `drafting` in die Config (ein `REINSTALL=1` würde den Sc
 sonst löschen und damit Auto reaktivieren). Der Test-Pack ist gelöscht — ein Umstieg wäre
 nur noch dieser eine Wert plus Recreate, dazu 1,2 GB Download (17 s bis zum Runtime-Pack).
 
+### Fork `nicejunjie/Strata-rdna3`: geprüft, nicht übernommen (2026-11-06)
+
+<https://github.com/nicejunjie/Strata-rdna3> — private Anpassung von Strata für **eine oder zwei
+RX 7900 XTX** (gfx1100), ein Autor, 71 Sterne, MIT, Stand: Merge von Upstream **v0.2.4.1**
+(bei uns läuft 0.2.11). Seine Schlagzeile: Prefill **3.541/s** und Decode **114/s** mit IQ3_S auf
+**einer** 7900 XTX, über **7.000/s** mit zwei — gegen unsere 1.400/s (92k) und 60 tok/s.
+
+**Warum die Zahlen nicht vergleichbar sind:**
+
+| Punkt | Fork | Wir |
+|---|---|---|
+| Karten | 1–2 × 7900 XTX an **PCIe 4.0 x8** | 1 × 7900 XTX an **x16** (gemessen: 16 GT/s, 16 lanes) |
+| CPU / RAM | Ryzen 9 9950X3D2 (16C/32T), 128 GB | Ryzen 7 7800X3D (8C/16T), 62 GB |
+| Messtext | synthetische Lager-Datensätze, danach **Python-Code** (MTP-Annahme ~79 % gegen ~61 % bei Prosa, **+15–37 % Decode**) oder Prosa | gemischter Korpus, Decode ohne Spekulations-Begünstigung |
+| Sampling | Default `presence_penalty 0` (kostet Code-Decode nichts, upstream-Karte: 1,5) | OpenCode sendet eigene Werte |
+| VRAM-Rücklage | `--vram-reserve-mib 512` (Karte hängt nicht am Desktop) | **3072** — Monitore hängen an der Karte (Falle 14) |
+| KV-Streaming | `--kv-resident 32768` | `--kv-resident 131072` (262144 Kontext, Fall 18) |
+| `--pcie-frac` | **0** (nichts streamen, alle Experten bleiben liegen) | **0,35** (kalibriert: 71,4 gegen 64,2 tok/s) |
+
+**Was davon ist schon in unserer Engine?** Von den 45 Umgebungs-Schaltern seiner 1-GPU-Konfiguration
+kennt unser Binary (Engine 0.1.57) **28 bereits**: `STRATA_HIP_WMMA`, `STRATA_SELECT_WMMA`,
+`STRATA_GDN_*` (chunked, PP, CONVL2, NOY, HEAD), `STRATA_PF_FUSED` / `_KQ` / `_F16` / `_GEMM` /
+`_PAD` / `_HCDOWN`, `STRATA_HC_UPMIX`, `STRATA_PA_FAST`, `STRATA_QFUSE`, `STRATA_VERIFY_QDEDUP`,
+`STRATA_ADAPT_OVERLAP`, `STRATA_KV_HOST_DMA`, `STRATA_STAGER_RING`, `STRATA_PREFILL_RING` …
+Sein WMMA-Pfad stammt übrigens von `xyzzing/Strata` und ist seit 0.1.45/0.2.1 **in upstream** —
+wir haben ihn seit dem 2026-10-18 drin (+17–18 % Prefill). Fork-eigen sind 17 Schalter, praktisch
+alle **Zwei-Karten**-Pfade (`--tensor-parallel 2`, `STRATA_TP_*`, `STRATA_DP_PREFILL`,
+`STRATA_REFILL_*`) oder k-quant-spezifisch (`STRATA_RDNA_Q6K`, `STRATA_PREFILL_MMQ_TILE_ROWS` —
+wir laufen IQ3). Nicht in unserem Binary: `STRATA_GR_RDNA*` (int8-Hyper-Connection-Lesarten),
+`STRATA_TOPK_SPLIT_MIN` (256K-Decode +5–9 %), `STRATA_ROUTE_PUBLISH`, `STRATA_WAIT_FUSE`,
+`STRATA_COMBINE_CPU`, `GPU_MAX_HW_QUEUES` (als Engine-Variable).
+
+**Nachgemessen auf dieser Kiste** (92k/115k, `ROUNDS=2`, identischer Korpus, Recreate je Arm):
+
+| Arm | Prefill 92k / 115k | Decode-Median 92k / 115k |
+|---|---|---|
+| Grundlinie (0.2.11, alles wie gehabt) | 1397 / 4532 | 57,9 / 61,9 |
+| `STRATA_SELECT_WMMA=1` (QSA-Auswahl auf Matrix-Kernen) | **1431 / 1430** @92k (+2,4 %), 4551 / 4542 @115k (+0,3 %) | 63,0 / 60,4 und 61,5 / 61,4 |
+| `STRATA_ENGINE_NICE=0` (nice +5 aus) | 1395 / 4551 = neutral | 60,7 / 61,3 = neutral |
+
+Der `nice +5`-Nachteil, den der Fork meldet (2 von 4 Starts langsam auf einem 9950X3D2 mit iGPU),
+tritt **hier nicht auf** — und nice +5 schützt unseren Desktop, also bleibt es an.
+`STRATA_SELECT_WMMA=1` ist ein echter, kleiner Gewinn (+2,4 % Prefill @92k, durch zwei
+Recreates bestätigt; @115k im Rauschen). Bewusst **nicht** übernommen: der Schalter kommt bisher
+nicht in `.env`, weil der Effekt an der unteren Kante des Rauschbodens liegt und der Expert-Cache
+von Lauf zu Lauf 6940–6972 Experten schwingt — wer ihn will, setzt ihn in `.env` (nur `env_file`,
+also `--force-recreate`, Falle 1).
+
+**Der eigentliche Hebel, den sein Setup zeigt, ist nicht der Fork, sondern die VRAM-Rücklage:**
+512 MiB gegen unsere 3072 MiB. Bei gleichem Engine-Stand wäre der Expert-Cache damit deutlich
+größer, und der Prefill läuft experten-limitiert. Das ist **kein Fork-Thema**, sondern eine
+Hardware-Entscheidung: solange Monitore an der 7900 XTX hängen, ist 3072 gesetzt (Falle 14; der
+GPU-Hang vom 2026-10-20 hat den Desktop mit gerissen). Entkoppeln ginge nur mit dem Desktop
+komplett auf der iGPU (`card2`, Ausgänge `DP-4/5/6`) — dann wäre
+`VRAM_RESERVE_MIB` senken und neu kalibrieren (`CALIBRATE=1`) der nächste Schritt, nicht dieser Fork.
+
+**Fazit:** kein Umstieg. Der Fork lohnt sich für sein Setup (**zwei** 7900 XTX — die
+Tensor-Parallel-Pfade sind der eigentliche Grund für 7.000/s), für unsere eine Karte bringt er
+nichts, was nicht schon in 0.2.11 wäre; er ist zudem sieben Upstream-Releases alt und würde einen
+eigenen Engine-Build bedeuten (rocWMMA-Header `1ab208f4`, `-DSTRATA_MMQ_KQUANTS=ON`) ohne die
+Fixes, wegen derer wir 0.2.11 genommen haben (#4677 Prompt-Caches, Tool-Call-Härtung, Pillow).
+
 ### Temperatur 0 ist auf dieser Maschine nicht reproduzierbar (gemessen 2026-11-06)
 
 Ausgelöst durch die Frage „ändert DFlash2 den Text?". Drei feste Prompts (220 Tokens,
