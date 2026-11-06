@@ -515,16 +515,17 @@ das DFlash2-Fenster ersetzt, ein Request gleichzeitig, und #5153 (Snapshot-Fehle
 ist offen. VRAM spart es kaum — die Planungsgrößen sind mtp 1082 MiB gegen dflash2 890 MiB;
 die 5,2 GB sind **Disk**.
 
-**DFlash2 ist getestet und verworfen — und die Falle ist real:** Der Pack liegt jetzt im
-Volume (`/data/dflash2/…q4_0.pack`, Beschaffung 17 s über
-`strata_control.drafting_fetch.ensure("/data")`), und damit wählt **Auto auf gfx1100
-DFlash2** — nach dem nächsten Recreate hätte der Dienst stillschweigend ohne MTP und ohne
-unser `--spec-min-p` laufen können (Nachweis: Log `drafting: DFlash2 alone`, Engine-argv
-ohne `--mtp`). Messung: Prefill neutral, Decode neutral bis −4 %, Lang-Decode 67,8 t/s
-(MTP) gegen 66,5 und 63,2 (DFlash2), und die frei werdende MTP-VRAM wandert **nicht** in den
-Expert-Cache (6972 → 6979). Deshalb neu: **`DRAFTING=mtp` in `.env`** und entrypoint.sh
-schreibt den Config-Schlüssel `drafting` bei jedem Start (REINSTALL=1 würde ihn sonst
-löschen → Auto → DFlash2). Zahlen in `docs/PERFORMANCE.md`, Abschnitt „DFlash2 statt MTP".
+**DFlash2 ist getestet und verworfen — und die Falle ist real:** Nach dem Pack-Holen
+(`strata_control.drafting_fetch.ensure("/data")`, **17 s** für 1,2 GB) lag er unter
+`<Datenverzeichnis>/dflash2/`, und **Auto wählte auf gfx1100 DFlash2** — nach dem nächsten
+Recreate wäre der Dienst stillschweigend ohne MTP und ohne unser `--spec-min-p` gestartet
+(Nachweis: Log `drafting: DFlash2 alone`, Engine-argv ohne `--mtp`). Messung: Prefill
+neutral, Decode neutral bis −4 %, Lang-Decode 67,8 t/s (MTP) gegen 66,5 und 63,2 (DFlash2),
+und die frei werdende MTP-VRAM wandert **nicht** in den Expert-Cache (6972 → 6979). Deshalb
+neu: **`DRAFTING=mtp` in `.env`** und entrypoint.sh schreibt den Config-Schlüssel `drafting`
+bei jedem Start (REINSTALL=1 würde ihn sonst löschen → Auto → DFlash2). Der Test-Pack ist
+anschließend **wieder gelöscht** (499 MB); ohne Pack bleibt auch Auto beim MTP
+(NOT_DOWNLOADED). Zahlen in `docs/PERFORMANCE.md`, Abschnitt „DFlash2 statt MTP".
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die

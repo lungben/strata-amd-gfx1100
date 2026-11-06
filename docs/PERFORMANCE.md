@@ -497,8 +497,9 @@ Pillow 13.0.0, MTP-Anahme in der Sitzung 974/1761 Drafts, GPU bei 327/327 W (pow
 
 Der Pack lag nach `strata_control.drafting_fetch.ensure("/data")` im Volume
 (1,2 GB von Hugging Face, **17 s** bis zum fertigen Runtime-Pack
-`/data/dflash2/qwen3.8-flash-next-dflash2.q4_0.pack`). Damit wählt **Auto auf dieser Karte
-DFlash2** — der Log sagt `drafting: DFlash2 alone (--draft dflash2, --draft-conf 0.7)`, und
+`/data/dflash2/qwen3.8-flash-next-dflash2.q4_0.pack`) — **nach dem Test wieder gelöscht**
+(499 MB). Damals reichte er, damit **Auto auf dieser Karte DFlash2** wählt: der Log sagt
+`drafting: DFlash2 alone (--draft dflash2, --draft-conf 0.7)`, und
 in der Engine-Zeile fehlen `--mtp`, `--spec 4` und unser kalibriertes `--spec-min-p 0.70`
 (MTP-only-Flags, der Drafter-Pfad entfernt sie). Messung mit `ROUNDS=2`,
 Stufen 1k/49k/92k/116k, dazu eine lange Decode-Stichprobe (1 Prompt, 1200 Tokens, temp 0):
@@ -515,8 +516,8 @@ freikommende MTP-Grafikspeicher geht also **nicht** in die Experten, der erhofft
 Zweitnutzen bleibt aus. Ergebnis: Prefill neutral, Decode neutral bis leicht schlechter,
 Annahmequote vergleichbar. **Bleibt auf MTP**, jetzt dauerhaft: `DRAFTING=mtp` in `.env`,
 entrypoint.sh schreibt `drafting` in die Config (ein `REINSTALL=1` würde den Schlüssel
-sonst löschen und damit Auto reaktivieren). Der Pack bleibt liegen — ein Umstieg wäre nur
-noch dieser eine Wert plus Recreate.
+sonst löschen und damit Auto reaktivieren). Der Test-Pack ist gelöscht — ein Umstieg wäre
+nur noch dieser eine Wert plus Recreate, dazu 1,2 GB Download (17 s bis zum Runtime-Pack).
 
 ### Temperatur 0 ist auf dieser Maschine nicht reproduzierbar (gemessen 2026-11-06)
 
