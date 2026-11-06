@@ -28,6 +28,20 @@ Alle Mess-/Testskripte brauchen den Key in der Umgebung — sie lesen `STRATA_AP
 oder `API_KEY`, **nicht** die `.env`:
 
 ```bash
+# Platz im Podman-Speicher (Storage-Verzeichnis ~66 GB waren normal):
+du -sh ~/.local/share/containers/storage
+podman images -f dangling=true                 # hängende Bilder
+podman rmi localhost/strata:<alter-tag>        # hier liegt der echte Platz (gemessen 2026-11-06:
+                                               # 0.2.1-ab + amd-gfx1100-0145 entfernt = 66 -> 42 GB)
+```
+
+Ein `podman rmi` auf **hängende** Bilder eines Neubaus bringt dagegen fast nichts: die teilen
+alle Ebenen mit dem markierten Bild, die angezeigten 12,4 GB sind virtuell. Platz sitzt in den
+**markierten Alt-Bildern** (eigene venv-/Engine-Ebenen, je mehrere GB). `0.2.6-ab` bewusst
+behalten (Rollback, siehe Update 0.2.11), `0.2.1-ab` und `amd-gfx1100-0145` gelöscht.
+`podman system reset` niemals — wirft alle Images weg.
+
+```bash
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
 python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400  # Prefill/Decode getrennt
 python3 tests/bench-context.py                                # Kontext-Skalierung, 3 Runden, Median.
@@ -495,7 +509,8 @@ A/B zeigt nichts Auffälliges. **Logzeilen-Falle erweitert:** auch die
 hipBLASLt-Tuning-Zeile erscheint in 0.2.6 nicht mehr im Log; Fehlen heißt nicht
 deaktiviert — Nachweis läuft über Tempo (92k-Prefill 2189/s ≈ Alt-Wert; ohne WMMA wären
 es ~1750/s) und über Format-Strings im Engine-Binary. Altes Bild als
-`localhost/strata:0.2.1-ab` vorgehalten.
+`localhost/strata:0.2.1-ab` vorgehalten. (**am 2026-11-06 gelöscht** — der Vergleich ist
+abgeschlossen; nur `0.2.6-ab` bleibt als Rollback, siehe Update-Abschnitt 0.2.11.)
 
 Gemessen am **2026-11-06 beim Sprung 0.2.6 → 0.2.11** (Engine 0.1.57; das
 0.2.6-Image meldete in `engine/BUILD.json` übrigens **0.1.51**, nicht 0.1.50): Build wieder
