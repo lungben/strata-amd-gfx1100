@@ -56,6 +56,13 @@ services:
       # auto = direct, wenn das Dateisystem O_DIRECT kann, sonst mmap.
       # Auf ecryptfs (verschluesseltes Home) MUSS mmap sein - sonst startet die Engine nicht.
       PLE_IO: "${PLE_IO:-auto}"
+      # Drafter: mtp (hier eingestellt) | dflash2 | off | auto.
+      # auto ist gefaehrlich, sobald <Datenverzeichnis>/dflash2/ einen Pack hat: dann
+      # waehlt die Engine DFlash2, und --mtp, --spec sowie unser kalibriertes
+      # --spec-min-p fallen weg. Messwerte 2026-11-06 in docs/PERFORMANCE.md.
+      # Steht nur wegen des Recreate-Triggers hier (Falle 1); entrypoint.sh schreibt
+      # den Wert bei jedem Start in die Config.
+      DRAFTING: "${DRAFTING:-mtp}"
       # engine-argumente (siehe .env). Absichtlich hier aufgelistet, nicht nur uber
       # env_file: podman-compose vergleicht einen config-hash der compose.yaml, und
       # Werte, die ausschliesslich in der env_file stehen, andern ihn nicht - ein

@@ -493,6 +493,56 @@ abgeschnittene Datei-Argumente), memlock-Softlimit (#4671) und der Pillow-Sicher
 `gfx1100-hipblaslt-100200.txt` (ROCm-Pin `7.10.0a20251120` in beiden Versionen identisch),
 Pillow 13.0.0, MTP-Anahme in der Sitzung 974/1761 Drafts, GPU bei 327/327 W (power-limitiert).
 
+### DFlash2 statt MTP: kein Gewinn, deshalb auf `mtp` festgenagelt (gemessen 2026-11-06)
+
+Der Pack lag nach `strata_control.drafting_fetch.ensure("/data")` im Volume
+(1,2 GB von Hugging Face, **17 s** bis zum fertigen Runtime-Pack
+`/data/dflash2/qwen3.8-flash-next-dflash2.q4_0.pack`). Damit wählt **Auto auf dieser Karte
+DFlash2** — der Log sagt `drafting: DFlash2 alone (--draft dflash2, --draft-conf 0.7)`, und
+in der Engine-Zeile fehlen `--mtp`, `--spec 4` und unser kalibriertes `--spec-min-p 0.70`
+(MTP-only-Flags, der Drafter-Pfad entfernt sie). Messung mit `ROUNDS=2`,
+Stufen 1k/49k/92k/116k, dazu eine lange Decode-Stichprobe (1 Prompt, 1200 Tokens, temp 0):
+
+| Arm | Prefill 1k/49k/92k/115k | Decode-Median | Lang-Decode | Draft-Anahme |
+|---|---|---|---|---|
+| MTP, Vorlauf | 551 / 1411 / 2129 / 4570 | 64,8 / 58,4 / 60,9 / 61,9 | — | 55,3 % |
+| **MTP** (`--spec 4`, `--spec-min-p 0.70`) | 560 / 1402 / 2108 / 4462 | 63,0 / 56,4 / 59,7 / 63,5 | **67,8 t/s** | 56,7 % |
+| DFlash2 (`--spec 6`, `--draft-conf 0.7`) | 564 / 1420 / 2132 / 4594 | 62,5 / 57,5 / 62,3 / 61,3 | 66,5 t/s | 57,5 % |
+| DFlash2, zweiter Lauf | 577 / 1422 / 2134 / 4591 | 60,9 / 55,9 / 60,3 / 60,1 | 63,2 t/s | 52,8 % |
+
+Expert-Cache beim Start: MTP **6972 / 13,23 GiB**, DFlash2 **6979 / 13,24 GiB** — die
+freikommende MTP-Grafikspeicher geht also **nicht** in die Experten, der erhoffte
+Zweitnutzen bleibt aus. Ergebnis: Prefill neutral, Decode neutral bis leicht schlechter,
+Annahmequote vergleichbar. **Bleibt auf MTP**, jetzt dauerhaft: `DRAFTING=mtp` in `.env`,
+entrypoint.sh schreibt `drafting` in die Config (ein `REINSTALL=1` würde den Schlüssel
+sonst löschen und damit Auto reaktivieren). Der Pack bleibt liegen — ein Umstieg wäre nur
+noch dieser eine Wert plus Recreate.
+
+### Temperatur 0 ist auf dieser Maschine nicht reproduzierbar (gemessen 2026-11-06)
+
+Ausgelöst durch die Frage „ändert DFlash2 den Text?". Drei feste Prompts (220 Tokens,
+`temperature: 0`, Greedy), als Hashes verglichen:
+
+| Vergleich | Ergebnis |
+|---|---|
+| zwei identische Anfragen **im selben Start**, MTP | alle drei Antworten **unterschiedlich** |
+| selber Drafter, **nach Recreate** | ebenfalls unterschiedlich |
+| MTP gegen DFlash2 | nicht auswertbar — die Streuung ist größer als der Effekt |
+
+Ein einzelner DFlash2-Lauf sah zuerst nach einem abgerissenen Antworttext aus
+(`Beim Dekodieren eines Mixture-of` …), das war **kein Drafter-Effekt**: derselbe Bruch
+taucht in MTP-Läufen ebenfalls auf. Warum es hier springt, ist **ungeprüft**; naheliegend
+sind die Cache-Anpassung aus der Kalibrierung (`--adapt-every 1 --adapt-swaps 80`, also
+ständige Umbesetzung der Experten zwischen RAM und VRAM) zusammen mit upstreams bekannter
+Empfindlichkeit der dünnen Blockauswahl in der Attention (Known problems 0.2.11:
+Abstände unter 1e-3 bei 75–93 % der Queries, Chunk-Größe bewegt einzelne Agent-Prompts).
+
+**Praktische Folge:** „bit-identical"-Aussagen aus den Release-Notes gelten für diese
+Maschine nicht als Messgröße. Versionsvergleiche laufen deshalb über **Tempo**, nicht über
+Text-Hashes — und wer Reproduzierbarkeit braucht (Regressionstests, Antwortvergleiche),
+muss die Anpassung zuerst deaktivieren (`--adapt-every`/`--adapt-swaps` aus ENGINE_ARGS
+nehmen) und dann messen, ob es ruhig wird.
+
 ---
 
 ## Durchsatz-Hebel: was nichts bringt (gemessen 2026-10-11)

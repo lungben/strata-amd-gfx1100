@@ -271,6 +271,42 @@ print("ENGINE_ARGS gesetzt: " + " ".join(want))
 PY
 fi
 
+# --- DRAFTING: MTP oder DFlash2 ----------------------------------------------------
+# Seit 0.2.10 gibt es neben dem MTP-Layer den kleineren DFlash2-Drafter. Entschieden
+# wird ueber den Config-Schluessel "drafting": auto | mtp | dflash2 | off, Default
+# "auto". Vorsicht: Auto nimmt DFlash2, sobald dessen Pack im Volume liegt
+# (<Datenverzeichnis>/dflash2/) - gemessen 2026-11-06 auf gfx1100: "drafting: DFlash2
+# alone (--draft dflash2, --draft-conf 0.7)", dabei fallen --mtp, --spec und unser
+# kalibriertes --spec-min-p weg. Auf dieser Karte ist das ein schlechtes Tauschgeschaeft
+# (kein Tempogewinn, anderer Greedy-Text), und ein Setup-Lauf (REINSTALL=1) schreibt
+# den Schluessel nicht - danach stuende wieder "auto" drin. Deshalb setzt entrypoint.sh
+# DRAFTING bei JEDEM Start, genauso wie ENGINE_ARGS das fuer die Flags tut.
+if [ -n "${DRAFTING:-}" ]; then
+    .venv/bin/python - "$cfg" "$DRAFTING" <<'PY'
+import json, os, sys
+
+path, mode = sys.argv[1], sys.argv[2].strip().lower()
+MODES = ("auto", "mtp", "dflash2", "off")
+if mode not in MODES:
+    print(f"DRAFTING: '{mode}' ungueltig, erlaubt sind {' '.join(MODES)} - uebersprungen")
+    sys.exit(0)
+try:
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+except (OSError, ValueError) as exc:
+    print(f"DRAFTING: Config nicht lesbar ({exc}) - uebersprungen")
+    sys.exit(0)
+if cfg.get("drafting") == mode:
+    sys.exit(0)
+cfg["drafting"] = mode
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=1)
+os.replace(tmp, path)
+print(f"drafting gesetzt: {mode}")
+PY
+fi
+
 # --- Kalibrierung (CALIBRATE=1) ----------------------------------------------------
 # setup.py --calibrate misst pcie-frac, spec-min-p, pool-workers und die Cache-Anpassung
 # auf dieser Karte und schreibt sie in args. 15-30 min, der Dienst ist in der Zeit nicht

@@ -261,6 +261,20 @@ Datei, nicht den laufenden Service. Tückisch: der OpenCode-Dienst läuft auf di
 Modell — der Neustart wirft auch die eigene Session, also nicht mitten in einer Aufgabe
 machen.
 
+**20. Temperatur 0 ist hier nicht reproduzierbar — Antwortvergleiche taugen nicht als Messgröße.**
+Gemessen 2026-11-06: dieselbe Anfrage (`temperature: 0`, Greedy, 220 Tokens) liefert **im
+selben Start** bei beiden Wiederholungen unterschiedlichen Text, nach einem Recreate ebenfalls.
+Drei feste Prompts, als Hashes verglichen — alle vergleichen unterschiedlich. Der Effekt ist
+**drafter- und versionsunabhängig**; ein DFlash2-Test lief zuerst fälschlich als „der Drafter
+ändert den Text" durch dasselbe Rauschen. Ungeprüfte Hypothese: die Cache-Anpassung aus der
+Kalibrierung (`--adapt-every 1 --adapt-swaps 80`) setzt ständig Experten zwischen RAM und VRAM
+um, und upstreams dünne Blockauswahl in der Attention sitzt auf hauchdünnen Abständen
+(< 1e-3 bei 75–93 % der Queries, Known problems 0.2.11). **Praktische Folge:** kein
+„byte-identical"-Vergleich zwischen Versionen oder Flags — verglichen wird über Tempo
+(A/B, mehrere Läufe), und Aussagen aus den Release-Notes über Bit-Identität gelten für diese
+Maschine nicht. Wer doch Reproduzierbarkeit braucht, nimmt `--adapt-every`/`--adapt-swaps`
+zunächst aus ENGINE_ARGS und prüft, ob es ruhig wird.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -500,6 +514,17 @@ MTP. DFlash2 wäre trotzdem einen Versuch wert (IQ3_S: +8,4 %/+4,0 % Decode auf 
 das DFlash2-Fenster ersetzt, ein Request gleichzeitig, und #5153 (Snapshot-Fehler ohne MTP)
 ist offen. VRAM spart es kaum — die Planungsgrößen sind mtp 1082 MiB gegen dflash2 890 MiB;
 die 5,2 GB sind **Disk**.
+
+**DFlash2 ist getestet und verworfen — und die Falle ist real:** Der Pack liegt jetzt im
+Volume (`/data/dflash2/…q4_0.pack`, Beschaffung 17 s über
+`strata_control.drafting_fetch.ensure("/data")`), und damit wählt **Auto auf gfx1100
+DFlash2** — nach dem nächsten Recreate hätte der Dienst stillschweigend ohne MTP und ohne
+unser `--spec-min-p` laufen können (Nachweis: Log `drafting: DFlash2 alone`, Engine-argv
+ohne `--mtp`). Messung: Prefill neutral, Decode neutral bis −4 %, Lang-Decode 67,8 t/s
+(MTP) gegen 66,5 und 63,2 (DFlash2), und die frei werdende MTP-VRAM wandert **nicht** in den
+Expert-Cache (6972 → 6979). Deshalb neu: **`DRAFTING=mtp` in `.env`** und entrypoint.sh
+schreibt den Config-Schlüssel `drafting` bei jedem Start (REINSTALL=1 würde ihn sonst
+löschen → Auto → DFlash2). Zahlen in `docs/PERFORMANCE.md`, Abschnitt „DFlash2 statt MTP".
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
