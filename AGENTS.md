@@ -22,24 +22,20 @@ podman compose stop
 # RAM-Werte aus /proc/meminfo holen, free heisst auf deutsch nicht "Mem:")
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
+
+# Platz im Podman-Speicher (Storage-Verzeichnis war vor dem Aufraeumen 66 GB):
+du -sh ~/.local/share/containers/storage
+podman images -f dangling=true                # hängende Bilder eines Neubaus: loeschen bringt
+                                              # fast nichts, die Ebenen sind geteilt (12,4 GB virtual)
+podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MARKIERTEN Alt-Bildern
+                                              # (eigene venv-/Engine-Ebenen): 0.2.1-ab + amd-gfx1100-0145
+                                              # entfernt am 2026-11-06 = 66 -> 42 GB. 0.2.6-ab bleibt
+                                              # als Rollback (Update-Abschnitt 0.2.11). Niemals
+                                              # `podman system reset` - wirft alle Images weg (Falle 17)
 ```
 
 Alle Mess-/Testskripte brauchen den Key in der Umgebung — sie lesen `STRATA_API_KEY`
 oder `API_KEY`, **nicht** die `.env`:
-
-```bash
-# Platz im Podman-Speicher (Storage-Verzeichnis ~66 GB waren normal):
-du -sh ~/.local/share/containers/storage
-podman images -f dangling=true                 # hängende Bilder
-podman rmi localhost/strata:<alter-tag>        # hier liegt der echte Platz (gemessen 2026-11-06:
-                                               # 0.2.1-ab + amd-gfx1100-0145 entfernt = 66 -> 42 GB)
-```
-
-Ein `podman rmi` auf **hängende** Bilder eines Neubaus bringt dagegen fast nichts: die teilen
-alle Ebenen mit dem markierten Bild, die angezeigten 12,4 GB sind virtuell. Platz sitzt in den
-**markierten Alt-Bildern** (eigene venv-/Engine-Ebenen, je mehrere GB). `0.2.6-ab` bewusst
-behalten (Rollback, siehe Update 0.2.11), `0.2.1-ab` und `amd-gfx1100-0145` gelöscht.
-`podman system reset` niemals — wirft alle Images weg.
 
 ```bash
 export API_KEY=$(grep '^API_KEY=' .env | cut -d= -f2)
