@@ -5,13 +5,17 @@
 set -e
 # Layout des Images: ab v0.2.16 liegt setup.py, die Engine (engine/), das ausgelieferte
 # Experten-Profil (data/) und die Config in terminal/, die Engine-QUELLEN eine Ebene
-# hoeher.  Aeltere Tags legen alles direkt in den Repo-Root.  Die .venv bleibt in beiden
-# Faellen im Repo-Root (/opt/strata/.venv), damit die lib_dirs der Config unveraendert
-# gueltig bleiben.
+# hoeher.  Aeltere Tags legen alles direkt in den Repo-Root.
+# Der cwd bleibt bewusst /opt/strata: die .venv liegt hier, und setup.py leitet ROOT
+# aus dem Ort seiner eigenen Datei ab (__file__), nicht aus dem cwd.  Deshalb reicht
+# der Pfad im Aufruf, und die lib_dirs einer Config aus einem alten Image bleiben
+# unveraendert gueltig.
+cd /opt/strata
+SETUP=setup.py
+IMGDIR=/opt/strata
 if [ -f /opt/strata/terminal/setup.py ]; then
-    cd /opt/strata/terminal
-else
-    cd /opt/strata
+    SETUP=terminal/setup.py
+    IMGDIR=/opt/strata/terminal
 fi
 
 DATA="${STRATA_DATA:-/data}"
@@ -38,8 +42,8 @@ fi
 case "$FAMILY" in qwen) prefix="" ;; *) prefix="$FAMILY-" ;; esac
 tag="${prefix}$(printf '%s' "$MODEL" | tr 'A-Z' 'a-z')"
 cfg="$DATA/config/strata-$tag.json"
-# Die Datei, mit der setup.py arbeitet, liegt immer neben setup.py (home() = ROOT).
-img="$PWD/strata-$tag.json"
+# home() in setup.py ist der Ort von setup.py; dorthin schreibt es die Config.
+img="$IMGDIR/strata-$tag.json"
 mkdir -p "$DATA/config" "$XDG_CONFIG_HOME"
 
 if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
@@ -66,7 +70,7 @@ if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
         set -- "$@" --vision-tokens "$VISION_TOKENS"
     fi
 
-    .venv/bin/python setup.py "$@"
+    .venv/bin/python "$SETUP" "$@"
     cp -f "$img" "$cfg"
 fi
 
@@ -99,7 +103,7 @@ ln -sfn "$cfg" "$img"
 # im alten Layout (root = /opt/strata) holt sie ein terminal/ aus der Config zurueck,
 # im neuen zieht sie alles aus dem alten Root nach terminal/. Beide Durchlaeufe sind
 # idempotent, ein bereits passender Pfad bleibt stehen.
-.venv/bin/python - "$cfg" "$PWD" <<'PY'
+.venv/bin/python - "$cfg" "$IMGDIR" <<'PY'
 import json, os, sys
 
 path, root = sys.argv[1], sys.argv[2].rstrip("/")
@@ -258,7 +262,7 @@ PY
 # Unbekannte Flags werden verworfen, damit ein Tippfehler den Dienst nicht
 # crash-loopen laesst (die Engine bricht bei einem unbekannten Flag sofort ab).
 if [ -n "${ENGINE_ARGS:-}" ]; then
-    .venv/bin/python - "$cfg" "$ENGINE_ARGS" "$PWD/engine/strata" <<'PY'
+    .venv/bin/python - "$cfg" "$ENGINE_ARGS" "$IMGDIR/engine/strata" <<'PY'
 import json, os, shlex, subprocess, sys
 
 path, raw = sys.argv[1], sys.argv[2]
