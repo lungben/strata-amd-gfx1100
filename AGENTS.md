@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.2.11 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 262144 Kontext
+Strata 0.2.22 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 262144 Kontext
 mit KV-Streaming, int8-KV, MTP, Vision per CPU-Encoder. Port **8090**.
 AMD RX 7900 XTX (gfx1100) über HIP.
 
@@ -30,7 +30,8 @@ podman images -f dangling=true                # hängende Bilder eines Neubaus: 
 podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MARKIERTEN Alt-Bildern
                                               # (eigene venv-/Engine-Ebenen): 0.2.1-ab + amd-gfx1100-0145
                                               # entfernt am 2026-11-06 = 66 -> 42 GB. 0.2.6-ab bleibt
-                                              # als Rollback (Update-Abschnitt 0.2.11). Niemals
+                                              # als Rollback (Update-Abschnitt 0.2.22); 0.2.6-ab
+                                              # bleibt als älteres Rollback. Niemals
                                               # `podman system reset` - wirft alle Images weg (Falle 17)
 ```
 
@@ -568,6 +569,29 @@ bei jedem Start (REINSTALL=1 würde ihn sonst löschen → Auto → DFlash2). De
 anschließend **wieder gelöscht** (499 MB); ohne Pack bleibt auch Auto beim MTP
 (NOT_DOWNLOADED). Zahlen in `docs/PERFORMANCE.md`, Abschnitt „DFlash2 statt MTP".
 
+Gemessen am **2026-11-26 beim Sprung 0.2.11 → 0.2.22** (Engine 0.1.57 → 0.1.69): Build
+über compose, gesund nach 40 s, Vision 4/4, Config/ENGINE_ARGS/Kalibrierwerte
+unverändert, `drafting: mtp`, hipBLASLt-Tabelle und ROCm-Pin identisch, Experten-Cache
+6972 → 6917 (13,23 → 13,13 GiB). **Erster echter Tempo-Gewinn auf gfx1100:** kalter
+A/B (`ROUNDS=1`, zwei Läufe pro Arm, alternierend) Prefill 49k/92k/115k
+**1426/2144/4634 → 2947/4987/8828 t/s** (+108/+131/+90 %); Engine-Log-Decode
+60,1 → 65,5–69,2 t/s. Die `bench-context.py`-Decode-Zahl steigt bei 49k/92k
+(21 → 37 t/s), fällt aber bei 115k (47 → 37 t/s), weil die neue Engine beim warmen
+Decode konstant ~4 s Prefix-Cache-Prüfung braucht und die alte bei der kumulativen
+Stufe nur ~2 s — die reine Generation ist nicht langsamer. Details in
+`docs/PERFORMANCE.md`, Abschnitt „Update 0.2.11 → 0.2.22".
+
+**Layout-Umstellung ab 0.2.16:** `setup.py`, Engine, Profil, Tabelle und Config liegen
+jetzt unter `/opt/strata/terminal/`. Die `.venv` bleibt bewusst im Repo-Root
+(`lib_dirs`!), deshalb in `entrypoint.sh` nicht ins `terminal/` wechseln, sondern
+`SETUP`/`IMGDIR` auflösen und `.venv/bin/python "$SETUP"` aufrufen — zwei Anläufe
+scheiterten mit `.venv/bin/python: not found` bzw. `can't open file
+'/opt/strata/setup.py'` (Commits `68bf30e`, `14cbb8c`). Der Layout-Block ist
+zweirichtig und idempotent; für den A/B wurden die Config-Snapshots
+`cfg-0211.json`/`cfg-0222.json` je Arm eingespielt. Rollback:
+`localhost/strata:0.2.11-ab` (Image-ID `65648272c12f`), `image:` in `compose.yaml`
+umstellen + `up -d --force-recreate`. 0.2.6-ab bleibt.
+
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
 venv — kein sudo, kein System-ROCm. `build-engine.py` ruft `setup.build_engine_hip()`
@@ -575,8 +599,10 @@ direkt auf (analog zum offiziellen Dockerfile für CUDA). **podman 4.9.3 kann ke
 Heredocs im Containerfile** — deshalb liegt das Skript als Datei im Kontext.
 
 **`entrypoint.sh`** übersetzt Env-Variablen in setup.py-Flags, ruft beim ersten Start
-den Setup-Durchlauf und danach `exec setup.py --port …` (Server wird PID 1, damit
-SIGTERM ankommt). Der PLE-I/O-Patch am Ende ist selbstheilend und idempotent.
+den Setup-Durchlauf und danach `exec .venv/bin/python "$SETUP" --port …` (Server wird
+PID 1, damit SIGTERM ankommt). `SETUP`/`IMGDIR` werden aus dem Layout des Images
+abgeleitet; der cwd bleibt bei `/opt/strata` wegen der `.venv`. Der PLE-I/O-Patch am
+Ende ist selbstheilend und idempotent.
 
 **Geteilte GPU mit `~/podman/llamacpp`.** Beide Dienste wollen dieselbe VRAM — immer
 nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 8081.

@@ -493,6 +493,57 @@ abgeschnittene Datei-Argumente), memlock-Softlimit (#4671) und der Pillow-Sicher
 `gfx1100-hipblaslt-100200.txt` (ROCm-Pin `7.10.0a20251120` in beiden Versionen identisch),
 Pillow 13.0.0, MTP-Anahme in der Sitzung 974/1761 Drafts, GPU bei 327/327 W (power-limitiert).
 
+## Update 0.2.11 → 0.2.22: Prefill fast verdoppelt, Decode rein minimal besser (gemessen 2026-11-26)
+
+Elf Upstream-Releases auf einmal, der erste echte Geschwindigkeitsgewinn seit 0.2.6.
+A/B gegen das alte Image (`localhost/strata:0.2.11-ab`), selber Container, selber
+Korpus, kalt (`ROUNDS=1`), je zwei Läufe pro Arm, Arme alternierend (neu–alt–alt–neu).
+
+| | Engine | Prefill 49k | Prefill 92k | Prefill 115k* |
+|---|---|---|---|---|
+| 0.2.11 (Alt) | 0.1.57 | 1426 / 1412 | 2144 / 2128 | 4634 / 4597 |
+| 0.2.22 (Neu) | 0.1.69 | **2947 / 2972** | **4987 / 4897** | **8828 / 8613** |
+| Δ | | **+108 %** | **+131 %** | **+90 %** |
+
+\* Die 115k-Stufe enthält wie zuvor Prefix-Reuse aus der 92k-Stufe — für beide Arme
+gleich. Die Lesezeiten im Engine-Log bestätigen den Sprung (49k: 35 s → 16 s), es ist
+also kein Zählartefakt der `usage`-Statistik.
+
+**Decode braucht zwei Spalten.** `tests/bench-context.py` misst die komplette
+HTTP-Anfrage (Prefix-Cache-Prüfung + Generation), das Engine-Log `done: … tok/s`
+nur die Generation:
+
+| Stufe | Bench alt | Bench neu | Engine-Log alt | Engine-Log neu |
+|---|---|---|---|---|
+| 49k | 20,9 / 21,1 | 37,0 / 37,2 | 60,1 t/s | 65,5 t/s |
+| 92k | 27,8 / 27,4 | 37,7 / 37,7 | — | 69,2 t/s |
+| 115k | 47,4 / 46,1 | 37,6 / 37,5 | — | 65,8 t/s |
+
+Die reine Generation ist also **nicht langsamer**, eher 9–15 % schneller. Dass die
+Bench-Zahl bei 115k zurückgeht, kommt vom Prefix-Cache: die neue Engine braucht beim
+warmen Decode konstant ~4 s zum Wiederlesen/Prüfen des Prefix, die alte bei der
+kumulativen 115k-Stufe nur ~2 s (bei 49k dagegen 12 s). Neue Themen profitieren
+stark, sehr lange Verläufe mit großem gemeinsamem Prefix zahlen diese ~2 s mehr.
+
+**Einordnung:** Der Prefill-Gewinn steckt sehr wahrscheinlich in 0.2.14 (Strata-eigene
+Prompt-Kernels auf AMD) und 0.2.19 (RDNA3-Prefill/Decode), nicht in einer
+Default-Umstellung: `ENGINE_ARGS`, 262144, KV-Streaming, `--spec 4`, MTP und die
+Kalibrierwerte sind in beiden Armen identisch. Der Experten-Cache schrumpft leicht
+(6972 → 6917 Experten, 13,23 → 13,13 GiB), erklärt den Sprung aber nicht.
+
+**Betriebsnachweise am neuen Stand:** gesund nach 40 s, Engine 0.1.69
+(`engine/BUILD.json`), Vision 4/4, alle ENGINE_ARGS im Engine-argv wiedergefunden,
+`drafting: mtp`, hipBLASLt-Tabelle `gfx1100-hipblaslt-100200.txt` unverändert
+(ROCm-Pin `7.10.0a20251120`), `MemAvailable` 4,8–6,0 GiB. Ab 0.2.16 liegen
+`setup.py`, Engine, Profil, Tabelle und Config unter `/opt/strata/terminal/`; die
+`.venv` bleibt bewusst im Repo-Root, damit die `lib_dirs` der Config gültig bleiben.
+`entrypoint.sh` zieht diese Pfade in beide Richtungen um, der Wechsel zurück auf
+0.2.11 funktioniert also ohne manuelles Eingreifen (vorher den Config-Snapshot
+`cfg-0211.json` einspielen).
+
+**Entscheidung: drin.** Rückweg wie immer `image: localhost/strata:0.2.11-ab` in
+`compose.yaml` + `up -d --force-recreate`; das Bild bleibt vorgehalten.
+
 ### DFlash2 statt MTP: kein Gewinn, deshalb auf `mtp` festgenagelt (gemessen 2026-11-06)
 
 Der Pack lag nach `strata_control.drafting_fetch.ensure("/data")` im Volume
