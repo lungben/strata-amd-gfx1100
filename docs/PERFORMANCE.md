@@ -570,12 +570,23 @@ entrypoint.sh schreibt `drafting` in die Config (ein `REINSTALL=1` würde den Sc
 sonst löschen und damit Auto reaktivieren). Der Test-Pack ist gelöscht — ein Umstieg wäre
 nur noch dieser eine Wert plus Recreate, dazu 1,2 GB Download (17 s bis zum Runtime-Pack).
 
-### Fork `nicejunjie/Strata-rdna3`: geprüft, nicht übernommen (2026-11-06)
+### Fork `nicejunjie/Strata-rdna3`: geprüft, nicht übernommen (zuletzt 2026-11-26)
 
 <https://github.com/nicejunjie/Strata-rdna3> — private Anpassung von Strata für **eine oder zwei
-RX 7900 XTX** (gfx1100), ein Autor, 71 Sterne, MIT, Stand: Merge von Upstream **v0.2.4.1**
-(bei uns läuft 0.2.11). Seine Schlagzeile: Prefill **3.541/s** und Decode **114/s** mit IQ3_S auf
-**einer** 7900 XTX, über **7.000/s** mit zwei — gegen unsere 1.400/s (92k) und 60 tok/s.
+RX 7900 XTX** (gfx1100), ein Autor, MIT, inzwischen 148 Sterne. Die Fork-README beschreibt
+unverändert Upstream **0.2.3 / Engine 0.1.48** als Basis; bei uns läuft **0.2.22 / Engine 0.1.69**
+(Release vom 2026-11-25). Es gibt **keine Releases oder Tags** — der Fork wird nur von `main`
+gebaut (letzte Commits 2026-11-20). Seine Schlagzeile: Prefill **3.541/s** und Decode **114/s**
+mit IQ3_S auf **einer** 7900 XTX, über **7.000/s** mit zwei. Bei uns standen am 6.11. noch
+~1.400/s (92k) und 60 tok/s in der Doku; inzwischen sind es **2.947/s kalt bei 49k** und
+**68–114 tok/s im Live-Betrieb** (Mittel 78, /metrics `tok_s_mean 77,9`).
+
+**Wichtige Änderung seit dem 6.11.: upstream hat nachgezogen.** 0.2.19 (Engine 0.1.65) liefert
+RDNA3-Prefill „out of the box, **zero environment variables needed**" (1,44–2,10× Prefill,
++17–22 % Decode auf RX 7900 XT, u. a. der `PF_F16=2`- Kernel aus der Fork-Liste), 0.2.20
+(0.1.66) Wave32-WMMA-Prefill (70,7 TFLOPS) + LUT16-DP4A-Decode (451–583 GB/s). Unser eigener
+Sprung 0.2.11 → 0.2.22 brachte +90/+131/+90 % Prefill. Der Fork ist also nicht mehr voraus,
+sondern basiert auf einer deutlich älteren Engine.
 
 **Warum die Zahlen nicht vergleichbar sind:**
 
@@ -589,18 +600,31 @@ RX 7900 XTX** (gfx1100), ein Autor, 71 Sterne, MIT, Stand: Merge von Upstream **
 | KV-Streaming | `--kv-resident 32768` | `--kv-resident 131072` (262144 Kontext, Fall 18) |
 | `--pcie-frac` | **0** (nichts streamen, alle Experten bleiben liegen) | **0,35** (kalibriert: 71,4 gegen 64,2 tok/s) |
 
-**Was davon ist schon in unserer Engine?** Von den 45 Umgebungs-Schaltern seiner 1-GPU-Konfiguration
-kennt unser Binary (Engine 0.1.57) **28 bereits**: `STRATA_HIP_WMMA`, `STRATA_SELECT_WMMA`,
-`STRATA_GDN_*` (chunked, PP, CONVL2, NOY, HEAD), `STRATA_PF_FUSED` / `_KQ` / `_F16` / `_GEMM` /
-`_PAD` / `_HCDOWN`, `STRATA_HC_UPMIX`, `STRATA_PA_FAST`, `STRATA_QFUSE`, `STRATA_VERIFY_QDEDUP`,
-`STRATA_ADAPT_OVERLAP`, `STRATA_KV_HOST_DMA`, `STRATA_STAGER_RING`, `STRATA_PREFILL_RING` …
-Sein WMMA-Pfad stammt übrigens von `xyzzing/Strata` und ist seit 0.1.45/0.2.1 **in upstream** —
-wir haben ihn seit dem 2026-10-18 drin (+17–18 % Prefill). Fork-eigen sind 17 Schalter, praktisch
-alle **Zwei-Karten**-Pfade (`--tensor-parallel 2`, `STRATA_TP_*`, `STRATA_DP_PREFILL`,
-`STRATA_REFILL_*`) oder k-quant-spezifisch (`STRATA_RDNA_Q6K`, `STRATA_PREFILL_MMQ_TILE_ROWS` —
-wir laufen IQ3). Nicht in unserem Binary: `STRATA_GR_RDNA*` (int8-Hyper-Connection-Lesarten),
-`STRATA_TOPK_SPLIT_MIN` (256K-Decode +5–9 %), `STRATA_ROUTE_PUBLISH`, `STRATA_WAIT_FUSE`,
-`STRATA_COMBINE_CPU`, `GPU_MAX_HW_QUEUES` (als Engine-Variable).
+**Was davon ist schon in unserer Engine?** Von den ~45 Umgebungs-Schaltern seiner 1-GPU-Konfiguration
+kennt unser Binary (Engine **0.1.69**, Stand 2026-11-26) **~31**: `STRATA_HIP_WMMA`,
+`STRATA_SELECT_WMMA`, `STRATA_QSA_ROWS`, `STRATA_GR_RDNA`, `STRATA_GDN_*` (chunked, PP, CONVL2,
+NOY, HEAD), `STRATA_PF_FUSED` / `_F16` / `_GEMM` / `_PAD` / `_HCDOWN`, `STRATA_HC_UPMIX`,
+`STRATA_PA_FAST`, `STRATA_QFUSE`, `STRATA_VERIFY_QDEDUP`, `STRATA_ADAPT_OVERLAP`,
+`STRATA_KV_HOST_DMA`, `STRATA_STAGER_RING`, `STRATA_PREFILL_RING`, `STRATA_MEGAKERNEL` …
+Sein WMMA-Pfad stammt ursprünglich von `xyzzing/Strata` und ist seit 0.1.45/0.2.1 in upstream.
+
+**Wichtigste Korrektur zum Stand vom 6.11.:** sein `STRATA_TOPK_SPLIT_MIN` („register top-k,
+256K-Decode +5–9 % pro Fenster") ist **nicht mehr fork-eigen** — unser Binary enthält
+`block_topk_reg_kernel<33/66>` und den Knopf `STRATA_TOPK_REG_MIN_BLOCKS` (Nachweis: `strings`
+auf `/opt/strata/terminal/engine/strata`). Der Name ist anders, die Kernel-Arbeit ist da.
+Ebenfalls schon drin: `--tensor-parallel` fehlt zwar, aber das braucht ohnehin eine zweite Karte.
+
+Fork-eigen und für **eine** Karte mit IQ3_S allenfalls relevant: `STRATA_GR_RDNA_Q8` /
+`STRATA_GR_RDNA_A8` (int8-Hyper-Connection-Lesarten, Genauigkeitsrisiko), `STRATA_WAIT_FUSE`,
+`STRATA_ROUTE_PUBLISH`, `STRATA_PA_KLDS`, `STRATA_COMBINE_CPU`, `STRATA_RDNA_MMVQ_WAVE`,
+`STRATA_PREFILL_MMQ_TILE_ROWS` (nur k-quants), `STRATA_KFDQ` (Idle-Leistung, hier mit einer Karte
+und Default-Queues kein Thema). Der Rest (`TP_*`, `DP_PREFILL`, `REFILL_*`, `PEER_TRANSPORT`) ist
+Zwei-Karten-Sache. Schalter, die unsere Engine kennt, aber wir nicht setzen, lassen sich **ohne den
+Fork** testen — genau das tut der A/B-Lauf unten.
+
+Bereits aktiv sind bei uns (Engine-Environment des laufenden Prozesses, 2026-11-26):
+`STRATA_HIPBLASLT_TUNING=gfx1100-hipblaslt-100200.txt`, `STRATA_HIP_WMMA=1`,
+`STRATA_SCORES_THREAD=1`, `STRATA_SPEC_WATCH=120`, `STRATA_EXECV=1`, `STRATA_NO_ACQUIRE=1`.
 
 **Nachgemessen auf dieser Kiste** (92k/115k, `ROUNDS=2`, identischer Korpus, Recreate je Arm):
 
@@ -626,11 +650,54 @@ GPU-Hang vom 2026-10-20 hat den Desktop mit gerissen). Entkoppeln ginge nur mit 
 komplett auf der iGPU (`card2`, Ausgänge `DP-4/5/6`) — dann wäre
 `VRAM_RESERVE_MIB` senken und neu kalibrieren (`CALIBRATE=1`) der nächste Schritt, nicht dieser Fork.
 
-**Fazit:** kein Umstieg. Der Fork lohnt sich für sein Setup (**zwei** 7900 XTX — die
-Tensor-Parallel-Pfade sind der eigentliche Grund für 7.000/s), für unsere eine Karte bringt er
-nichts, was nicht schon in 0.2.11 wäre; er ist zudem sieben Upstream-Releases alt und würde einen
-eigenen Engine-Build bedeuten (rocWMMA-Header `1ab208f4`, `-DSTRATA_MMQ_KQUANTS=ON`) ohne die
-Fixes, wegen derer wir 0.2.11 genommen haben (#4677 Prompt-Caches, Tool-Call-Härtung, Pillow).
+**Fazit (Stand 2026-11-26): kein Umstieg.** Der Fork lohnt sich für sein Setup (**zwei** 7900 XTX
+— die Tensor-Parallel-Pfade sind der eigentliche Grund für 7.000/s), für unsere eine Karte bringt
+er nichts, was nicht schon in 0.2.22 wäre. Seine Engine-Basis ist 0.1.48 gegen unsere 0.1.69;
+Upstream 0.2.19/0.2.20 haben die RDNA3-Kernel-Linie übernommen, unser 0.2.22-Sprung hat den
+Prefill-Vorsprung aufgeholt. Der Umstieg würde einen eigenen Build von `main` bedeuten (keine
+Releases/Tags, rocWMMA-Header `1ab208f4`, `-DSTRATA_MMQ_KQUANTS=ON`, Layout noch vor 0.2.16)
+und unsere Container-Integration, Kalibrierung und ENGINE_ARGS kosten — ohne die Fixes, wegen derer
+wir auf 0.2.22 sind (#4677 Prompt-Caches, Tool-Call-Härtung, Pillow-Sicherheitsfix, Hip-Spec-Hang).
+Der sinnvolle Weg ist, die **Einstellungen** des Forks auf der vorhandenen Engine zu testen.
+
+### Fork-Settings auf 0.2.22 nachgemessen: alles im Rauschboden (2026-11-26)
+
+`tests/ab-env.sh` fährt sechs Arme: je Arm ein Recreate mit den Test-Schaltern in der `.env`,
+zwei Sweeps mit `podman restart` dazwischen (Prompt-Cache leeren), Stufen 1k/49k/92k,
+`ROUNDS=2`. Die `.env` wird per Trap zurückgesetzt; vor jedem Sweep wird die **Umgebung des
+Engine-Prozesses** geprüft (`/proc/<pid>/environ`), nicht die Config — alle Test-Schalter kamen
+nachweislich an. Decode-Werte stammen aus den `done: 400 tokens …`-Zeilen des Engine-Logs, nicht
+aus `/metrics`.
+
+| Arm | Prefill 49k (2 Sweeps) | Prefill 92k* | Decode 1k / 49k / 92k | Decode gesamt |
+|---|---|---|---|---|
+| A — Basis | 2951 / 2996 (⌀ 2974) | 4953 / 5024 (⌀ 4989) | 72,5 / 69,6 / 68,9 | **70,3** |
+| B — `STRATA_SELECT_WMMA=1` | 2985 / 2989 (⌀ 2987) | 5022 / 4977 (⌀ 5000) | 72,9 / 69,6 / 69,2 | **70,6** |
+| C — `STRATA_ADAPT_OVERLAP=1` | 2999 / 3021 (⌀ 3010) | 5022 / 5025 (⌀ 5024) | 71,9 / 69,7 / 68,4 | **70,0** |
+| D — `STRATA_QSA_ROWS=1` + `STRATA_KV_HOST_DMA=1` | 3000 / 2996 (⌀ 2998) | 5026 / 5043 (⌀ 5035) | 70,3 / 70,5 / 67,2 | **69,4** |
+| E — alle vier | 2999 / 2994 (⌀ 2997) | 5039 / 5028 (⌀ 5034) | 70,9 / 69,0 / 68,0 | **69,3** |
+| A2 — Basis erneut (Drift) | 2982 / 2952 (⌀ 2967) | 5011 / 4997 (⌀ 5004) | 71,0 / 67,3 / 68,6 | **69,0** |
+
+\* Der 92k-Korpus beginnt mit dem 49k-Korpus; der Wert enthält also Prefix-Reuse und ist nur
+innerhalb **dieses** Laufs vergleichbar, nicht als kalter 92k-Prefill (dafür: A-1 49k = 2951/s).
+
+**Lesart:**
+
+- Drift A → A2: Prefill **−0,2 %**, Decode **−1,9 %**. Alle Arms liegen in diesem Band:
+  Prefill 49k +0,5 … +1,2 %, Prefill 92k +0,2 … +0,9 %, Decode +0,4 … −1,5 %. Das ist kein
+  messbarer Gewinn.
+- `STRATA_SELECT_WMMA=1` war am 6.11. auf 0.2.11 noch **+2,4 % Prefill @92k** — jetzt neutral.
+  Die Engine-Environment zeigt WMMA auf 0.2.22 bereits aktiv (`STRATA_HIP_WMMA=1`); der
+  Zusatzschalter ist durch die Upstream-Kernelarbeit (0.2.19/0.2.20) überflüssig geworden.
+- `STRATA_ADAPT_OVERLAP=1` (Fork setzt es, wir haben bereits `--adapt-every 1 --adapt-swaps 80`)
+  bringt hier nichts; die Arme mit QSA-Rows/KV-DMA und der Kombi-Arm liegen eher unter der Basis.
+- **Entscheidung: keine der Schalter kommt in die `.env`.** Der Fork bleibt nicht übernommen;
+  die Unterschiede zwischen Fork und dieser Kiste sind RAM/CPU-/Zwei-Karten-Bedingungen, nicht
+  Kernel, die uns fehlen.
+
+Rohdaten: `/tmp/opencode/strata-ab/ab.log` (Bench-Tabellen, Engine-Env pro Arm) und
+`ab-engine.log` (252 Logzeilen). Nach dem Lauf steht der Dienst wieder auf Basis-ENGINE_ARGS
+(`--pcie-frac 0.35 --spec-min-p 0.70 --adapt-*`, `--kv-resident 131072`, `VRAM_RESERVE_MIB=3072`).
 
 ### VRAM-Rücklage: 3072 MiB ist zu viel für die Sicherheit, aber richtig für die Karte (gemessen 2026-11-06)
 
@@ -793,4 +860,9 @@ python3 tests/perf.py http://127.0.0.1:8090 strata 65536 400
 
 # Kontext-Skalierung, 3 Runden je Stufe (Median), ROUNDS überschreibbar
 python3 tests/bench-context.py http://127.0.0.1:8090 strata 500 1024 49152 96475 120000
+
+# A/B von Engine-Env-Schaltern (Recreate je Arm, .env wird per Trap zurueckgesetzt).
+# Vorsicht: der Recreate wirft die eigene OpenCode-Session - nur starten, wenn
+# danach eine Weile nichts am Modell getippt wird. Ergebnis in /tmp/opencode/strata-ab/.
+# STAGES="1024 49152" ROUNDS=2 ./tests/ab-env.sh
 ```
