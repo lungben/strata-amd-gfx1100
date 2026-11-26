@@ -3,7 +3,16 @@
 # Erster Start: Setup-Durchlauf (Download ~84 GB, Pack, MTP, Config) und danach Server.
 # Spätere Starts: Config existiert auf dem Volume -> direkt Server.
 set -e
-cd /opt/strata
+# Layout des Images: ab v0.2.16 liegt setup.py, die Engine (engine/), das ausgelieferte
+# Experten-Profil (data/) und die Config in terminal/, die Engine-QUELLEN eine Ebene
+# hoeher.  Aeltere Tags legen alles direkt in den Repo-Root.  Die .venv bleibt in beiden
+# Faellen im Repo-Root (/opt/strata/.venv), damit die lib_dirs der Config unveraendert
+# gueltig bleiben.
+if [ -f /opt/strata/terminal/setup.py ]; then
+    cd /opt/strata/terminal
+else
+    cd /opt/strata
+fi
 
 DATA="${STRATA_DATA:-/data}"
 FAMILY="${FAMILY:-qwen}"          # qwen | swift | coder | unsloth
@@ -29,6 +38,8 @@ fi
 case "$FAMILY" in qwen) prefix="" ;; *) prefix="$FAMILY-" ;; esac
 tag="${prefix}$(printf '%s' "$MODEL" | tr 'A-Z' 'a-z')"
 cfg="$DATA/config/strata-$tag.json"
+# Die Datei, mit der setup.py arbeitet, liegt immer neben setup.py (home() = ROOT).
+img="$PWD/strata-$tag.json"
 mkdir -p "$DATA/config" "$XDG_CONFIG_HOME"
 
 if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
@@ -40,7 +51,7 @@ if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
 
     # Symlink vom Vorlauf entfernen, damit setup.py eine echte Datei schreibt
     # (sonst schreibt es durch den Symlink und der cp darunter kopiert eine Datei auf sich selbst).
-    rm -f "/opt/strata/strata-$tag.json"
+    rm -f "$img"
 
     set -- --setup --yes --backend hip \
         --family "$FAMILY" --model "$MODEL" --context "$CONTEXT" \
@@ -56,24 +67,115 @@ if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
     fi
 
     .venv/bin/python setup.py "$@"
-    cp -f "/opt/strata/strata-$tag.json" "$cfg"
+    cp -f "$img" "$cfg"
 fi
 
 # --- Config-Rettung -----------------------------------------------------------------
-# Der Server startet mit --config /opt/strata/strata-<tag>.json, einem Symlink auf die
+# Der Server startet mit --config <neben setup.py>/strata-<tag>.json (ab v0.2.16 also
+# terminal/strata-<tag>.json), einem Symlink auf die
 # Volume-Kopie. Schreibt Strata selbst in diese Datei (GET/POST /config, oder von Hand
 # im Container), ersetzt der Schreibvorgang (Temp-Datei + rename) den Symlink durch eine
 # echte Datei im Image-Layer - die Aenderung ist beim naechsten Recreate verloren.
 # Gemessen: POST /config {"fit_max_tokens": true} meldet "changed", die Volume-Kopie bleibt
 # unveraendert. Deshalb zurueck ins Volume holen, bevor der Symlink hergestellt wird.
 # Das Zeitstempel-Kriterium laesst einen bewusst in der Volume-Kopie geaenderten Wert gewinnen.
-img="/opt/strata/strata-$tag.json"
 if [ -f "$img" ] && [ ! -L "$img" ] && [ "$img" -nt "$cfg" ]; then
     echo "Config-Aenderung aus dem laufenden Betrieb zurueck ins Volume uebernommen."
     cp -f "$img" "$cfg"
 fi
 
-ln -sfn "$cfg" "/opt/strata/strata-$tag.json"
+ln -sfn "$cfg" "$img"
+
+# --- Layout-Pfade: die Config an das Layout dieses Images anpassen -------------------
+# Die Config enthaelt absolute Pfade: exe, vision.exe, cwd, log, das ausgelieferte
+# Experten-Profil (--expert-profile) und die hipBLASLt-Tabelle (env). Ein Image <=0.2.11
+# schreibt sie in den Repo-Root, ab v0.2.16 liegen sie in terminal/. Ueberlebt die
+# Volume-Kopie ein Upgrade, zeigt der Server sonst auf eine Engine-Datei, die es in
+# diesem Image nicht mehr gibt (gemessen an der 0.2.11-Config: exe=/opt/strata/engine/
+# strata, --expert-profile /opt/strata/data/expert-profile.bin,
+# STRATA_HIPBLASLT_TUNING=/opt/strata/tools/hip/gfx1100-hipblaslt-100200.txt).
+# Umgezogen wird nur, was im aktuellen Layout wirklich existiert; lib_dirs bleiben
+# unberuehrt, weil die .venv bewusst im Repo-Root liegt. Die Umziehung ist zweirichtig:
+# im alten Layout (root = /opt/strata) holt sie ein terminal/ aus der Config zurueck,
+# im neuen zieht sie alles aus dem alten Root nach terminal/. Beide Durchlaeufe sind
+# idempotent, ein bereits passender Pfad bleibt stehen.
+.venv/bin/python - "$cfg" "$PWD" <<'PY'
+import json, os, sys
+
+path, root = sys.argv[1], sys.argv[2].rstrip("/")
+try:
+    with open(path, encoding="utf-8") as f:
+        cfg = json.load(f)
+except (OSError, ValueError) as exc:
+    print(f"Layout-Pfade: Config nicht lesbar ({exc}) - uebersprungen")
+    sys.exit(0)
+
+OLD = "/opt/strata"                 # Root eines Images <= 0.2.11
+moved = []
+
+
+def rel_of(value):
+    """/opt/strata/... -> Pfadteil ohne Root, sonst None.
+
+    Ein fuehrendes "terminal/" faellt weg, und das macht die Umziehung
+    zweirichtig: Upgrade aus dem alten Layout (dann nach terminal/ hin) genauso
+    wie ein Rollback auf ein 0.2.11-Image, das terminal/ nicht kennt."""
+    if not isinstance(value, str) or not value.startswith(OLD + "/"):
+        return None
+    rel = value[len(OLD) + 1:]
+    return rel[len("terminal/"):] if rel.startswith("terminal/") else rel
+
+
+def fix(value, kind="file"):
+    """Der gleiche Pfad im aktuellen Layout, wenn es ihn gibt; sonst der alte."""
+    rel = rel_of(value)
+    if rel is None:
+        if value == OLD:                       # cwd war frueher genau der Repo-Root
+            rel = ""
+        else:
+            return value                       # gehoert nicht zum Images-Root (/data, /data/...)
+    new = os.path.join(root, rel).rstrip("/")     # rel == "" ist das Layout-Root selbst
+    if new == value:
+        return value
+    ok = {"file": lambda p: os.path.exists(p),
+          "dir": lambda p: os.path.isdir(p),
+          # Log: die Datei entsteht erst beim Laufen, aber das Verzeichnis muss da sein
+          "log": lambda p: os.path.isdir(os.path.dirname(p))}[kind]
+    if ok(new):
+        moved.append(f"{value} -> {new}")
+        return new
+    print(f"Layout-Pfade: {value} waere umzuziehen nach {new}, dort fehlt die Datei")
+    return value
+
+
+fix_map = {"exe": "file", "cwd": "dir", "log": "log"}
+for key, kind in fix_map.items():
+    if cfg.get(key):
+        cfg[key] = fix(cfg[key], kind)
+if isinstance(cfg.get("vision"), dict) and cfg["vision"].get("exe"):
+    cfg["vision"]["exe"] = fix(cfg["vision"]["exe"])
+
+# --expert-profile / --expert-profile-save: nur Werte im Images-Root anfassen, ein
+# gelerntes Profil im Volume (/data) bleibt, wie es ist.
+for key in ("args", "args_written"):
+    args = cfg.get(key) or []
+    for i, a in enumerate(args):
+        if a in ("--expert-profile", "--expert-profile-save") and i + 1 < len(args):
+            args[i + 1] = fix(args[i + 1])
+
+env = cfg.get("env")
+if isinstance(env, dict):
+    for k, v in list(env.items()):
+        env[k] = fix(v)
+
+if not moved:
+    sys.exit(0)
+tmp = path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as f:
+    json.dump(cfg, f, indent=1)
+os.replace(tmp, path)
+print("Layout-Pfade angepasst: " + "; ".join(moved))
+PY
 
 # --- PLE-I/O-Patch ----------------------------------------------------------------
 # Der PLE-Reader oeffnet die 28,8-GB-n-gram-Tabelle mit O_DIRECT
@@ -156,10 +258,11 @@ PY
 # Unbekannte Flags werden verworfen, damit ein Tippfehler den Dienst nicht
 # crash-loopen laesst (die Engine bricht bei einem unbekannten Flag sofort ab).
 if [ -n "${ENGINE_ARGS:-}" ]; then
-    .venv/bin/python - "$cfg" "$ENGINE_ARGS" <<'PY'
+    .venv/bin/python - "$cfg" "$ENGINE_ARGS" "$PWD/engine/strata" <<'PY'
 import json, os, shlex, subprocess, sys
 
 path, raw = sys.argv[1], sys.argv[2]
+engine = sys.argv[3] if len(sys.argv) > 3 else "/opt/strata/engine/strata"
 try:
     with open(path, encoding="utf-8") as f:
         cfg = json.load(f)
@@ -183,7 +286,7 @@ try:
     # Die Engine schreibt ihre Hilfe auf STDERR, nicht auf STDOUT (gemessen:
     # --help -> 0 Zeilen stdout, 241 Zeilen stderr). Nur stdout gelesen haette
     # `known` leer gelassen, und die Pruefung unten waer ein Blindgaenger gewesen.
-    proc = subprocess.run(["/opt/strata/engine/strata", "--help"], env=env,
+    proc = subprocess.run([engine, "--help"], env=env,
                           capture_output=True, text=True, timeout=90)
     known = {t for line in (proc.stdout + proc.stderr).splitlines()
              for t in line.split() if t.startswith("--")}

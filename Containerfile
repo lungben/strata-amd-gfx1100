@@ -17,9 +17,9 @@ ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 \
     PIP_NO_CACHE_DIR=1 \
     STRATA_EXECV=1 STRATA_DATA=/data XDG_CONFIG_HOME=/data/.config
 
-# Gepinnt, weil das Repo sich schnell bewegt (MIN_ENGINE 0.1.44 im Release-Zweig).
+# Gepinnt, weil das Repo sich schnell bewegt (MIN_ENGINE im Release-Zweig).
 # Update = Tag aendern + `podman compose build`.
-ARG STRATA_REF=v0.2.11
+ARG STRATA_REF=v0.2.22
 ARG GFX_ARCH=gfx1100
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -30,27 +30,34 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /opt/strata
 
 # .git bleibt drin: setup.py liest daraus die Engine-Version (source_version faellt sonst auf "0").
-# docker-entrypoint.sh liegt ab 0.2 unter docker/entrypoint.sh, und setup.sh ist ab
-# v0.2.11 gar nicht mehr im Repo (beide nutzt das Image ohnehin nicht, wir haben einen
-# eigenen entrypoint.sh) - deshalb nur chmod, wenn die Datei da ist. Ein hartes
-# `chmod +x setup.sh` liesse den Build bei STEP abbrechen.
+# docker-entrypoint.sh liegt ab 0.2 unter docker/entrypoint.sh, und setup.sh fehlt in
+# manchen Tags (ab v0.2.16 ist es wieder da, dann fuehrt es nur nach terminal/): beide
+# nutzt das Image ohnehin nicht, wir haben einen eigenen entrypoint.sh - deshalb nur
+# chmod, wenn die Datei da ist. Ein hartes `chmod +x setup.sh` liesse den Build abbrechen.
 RUN git clone --depth 1 --branch "$STRATA_REF" https://github.com/Niko1221/Strata.git . \
     && if [ -e setup.sh ]; then chmod +x setup.sh; fi \
     && if [ -e docker-entrypoint.sh ]; then chmod +x docker-entrypoint.sh; fi
 
+# Layout ab v0.2.16: setup.py, requirements.txt, die Engine (terminal/engine/) und die
+# Config liegen in terminal/, die Engine-QUELLEN auf gleicher Ebene in engine/.
+# Die .venv laesst der Build absichtlich im Repo-Root (/opt/strata/.venv): setup.py
+# nutzt den Interpreter, der es ausfuehrt, und so bleiben die lib_dirs einer Config aus
+# einem alten Image gueltig. entrypoint.sh setzt nur Engine-, Profil- und
+# Tabellen-Pfade auf das aktuelle Layout (siehe dort).
 RUN python3 -m venv .venv \
     && .venv/bin/pip install --no-cache-dir --upgrade pip \
-    && .venv/bin/pip install --no-cache-dir -r requirements.txt
+    && .venv/bin/pip install --no-cache-dir -r terminal/requirements.txt
 
 # ROCm (TheRock-Wheel, ~10 GB, kein sudo) + HIP-Engine fuer gfx1100 + CPU-Bildencoder.
 # Ruft dieselben setup.py-Funktionen auf, die der Host-Setup-Pfad nutzt
 # (build_engine_hip -> rocm_root -> pip install rocm[libraries,devel] + cmake --build).
+# STRATA_ROOT zeigt auf terminal/: das ist das ROOT, in dem setup.py engine/ anlegt.
 # Als Datei statt RUN <<HEREDOC, weil podman 4.9.3 keine Heredocs im Containerfile kann.
 COPY build-engine.py /tmp/build-engine.py
-RUN .venv/bin/python /tmp/build-engine.py && rm -f /tmp/build-engine.py
+RUN STRATA_ROOT=/opt/strata/terminal .venv/bin/python /tmp/build-engine.py && rm -f /tmp/build-engine.py
 
 # Nur der Build-Baum ist Ballast; engine/ + .venv (ROCm-Laufzeitbibliotheken) bleiben.
-RUN rm -rf build-hip /root/.cache
+RUN rm -rf terminal/build-hip terminal/build-vision* /root/.cache
 
 COPY entrypoint.sh /opt/strata/entrypoint.sh
 RUN chmod +x /opt/strata/entrypoint.sh
