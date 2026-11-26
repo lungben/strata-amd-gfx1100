@@ -127,6 +127,8 @@ def rel_of(value):
     if not isinstance(value, str) or not value.startswith(OLD + "/"):
         return None
     rel = value[len(OLD) + 1:]
+    if rel == "terminal":
+        return ""
     return rel[len("terminal/"):] if rel.startswith("terminal/") else rel
 
 
@@ -490,7 +492,7 @@ fi
 # Deshalb hier direkt zurueck ins Volume, bevor der Server startet.
 if [ "${CALIBRATE:-0}" = "1" ]; then
     echo "Kalibriere fuer diese Kiste (15-30 min, der Server laeuft erst danach hoch) ..."
-    .venv/bin/python setup.py --calibrate --no-start --yes \
+    .venv/bin/python "$SETUP" --calibrate --no-start --yes \
         || echo "Kalibrierung fehlgeschlagen - der Server startet mit den bisherigen Werten."
     if [ -f "$img" ] && [ ! -L "$img" ]; then
         cp -f "$img" "$cfg"
@@ -500,4 +502,4 @@ if [ "${CALIBRATE:-0}" = "1" ]; then
 fi
 
 echo "Starte Strata: $MODEL / $CONTEXT Kontext / $KV KV / Vision $VISION -> Port $PORT"
-exec .venv/bin/python setup.py --port "$PORT" --no-browser
+exec .venv/bin/python "$SETUP" --port "$PORT" --no-browser
