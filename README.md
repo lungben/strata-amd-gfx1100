@@ -105,6 +105,39 @@ Modelldateien wird bewusst nicht geleert; der Kernel gibt ihn bei Bedarf selbst 
 
 ---
 
+## Zwei Modelle auf einer Karte: Qwen4-35B-A3B umschalten
+
+Auf der RX 7900 XTX passt **immer nur ein Modell** in die VRAM (die Monitore hängen an
+der Karte). Deshalb ist Qwen4-35B-A3B (UD-Q4_K_XL, 35B mit 3 aktiven Milliarden) ein
+**zweiter, abschaltbarer Dienst** mit eigenem Port, eigenem Datenverzeichnis und eigener
+`.env.q4` — nicht ein zweiter laufender Dienst:
+
+```bash
+./use-model.sh q4        # Qwen4-35B-A3B, Port 8091  (stoppt zuerst Flash-Next)
+./use-model.sh iq3s      # Qwen3.8-Flash-Next IQ3_S, Port 8090 (zurueck zur Produktion)
+```
+
+Das Skript hält ~20 s an, bevor es den anderen Container stoppt, fährt dann den
+gewünschten hoch und wartet, bis `/health` antwortet. Es bricht ab, solange ein
+Messlauf (`tests/ab-*.sh`) läuft.
+
+**Wichtig für den eigenen Arbeitsalltag:** der Assistent läuft auf dem Modell, das
+`use-model.sh q4` herunterfährt — die laufende Unterhaltung endet mit dem Stop. Also
+umschalten, wenn nichts mehr offen ist.
+
+Der erste Start von `strata-q4` installiert: er erkennt die zwei vorhandenen
+Shard-Dateien (kein erneuter Download), holt die vorgebaute Engine der Geometrie
+`q4_lite` für die RX 7900 (209 MB, aus dem signierten Update-Feed), baut daraus die
+Trunk-Ansicht (~24 GB) und den Pack und legt den MTP-Laufzeit-Layer an. Das ist Arbeit
+für Disk und CPU, der Port ist solange zu. Ohne die ~26 GB vorbereitete Dateien auf der
+NVMe startet nichts.
+
+Für die Installation allein (ohne das Modell auf die Karte zu lassen) gibt es
+`SETUP_ONLY=1` in `.env.q4`, eingerichtet von `./tests/q4-install.sh`. Das ist der Weg,
+während der Produktionsdienst läuft.
+
+---
+
 ## Konfiguration
 
 Alles in `.env` (Vorlage und ausführliche Kommentare: `.env.example`).

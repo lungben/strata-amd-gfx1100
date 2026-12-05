@@ -32,6 +32,14 @@ avail() { awk '/^MemAvailable/{printf "%.1f", $2/1048576}' /proc/meminfo; }
 
 echo "== Stoppen (die Engine loesst den geloggten RAM, das kann 10-30 s dauern)"
 vor=$(avail)
+# Der zweite Dienst (Qwen4, eigenes Compose-Projekt strata-q4) haelt ebenso VRAM und
+# RAM. Wer "RAM/VRAM freigeben" sagt, meint beide - sonst stehen die ~37 GB der
+# Qwen4-Engine weiter im Speicher.
+if [ "$(podman ps -q --filter name='^strata-q4$' | wc -l)" = "1" ]; then
+    echo "-- zweiter Dienst strata-q4 laeuft mit, wird zuerst gestoppt"
+    podman compose -p strata-q4 --env-file .env.q4 -f compose.q4.yaml down \
+        || echo "WARNUNG: strata-q4 nicht sauber gestoppt (podman ps -a pruefen)"
+fi
 podman compose down || {
     echo "FEHLER: podman compose down"
     notify -u critical "Strata: Stoppen fehlgeschlagen" "podman compose down"

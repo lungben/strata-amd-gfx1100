@@ -1,0 +1,86 @@
+# Zweiter Strata-Dienst: Qwen4-35B-A3B (UD-Q4_K_XL) auf demselben Image, mit eigenem
+# Datenverzeichnis, eigenem Port und eigener .env.q4.
+#
+# Auf der Karte laeuft immer nur EIN Modell (24 GiB VRAM, Monitore haengen dran).
+# Umschalten deshalb nur ueber ./use-model.sh q4 | iq3s - das stoppt zuerst den anderen.
+#
+# Erster Start dieses Dienstes: setup.py holt sich die q4-Engine (strata-q4-lite, ~209 MB
+# aus dem signierten Feed), baut Trunk-Ansicht, Pack und den MTP-Laufzeit-Layer. Das
+# dauert (der Pack aus 36 GB GGUF), der Port ist solange zu.
+#
+# Start:  podman compose -p strata-q4 --env-file .env.q4 -f compose.q4.yaml up -d
+# Logs:   podman logs -f strata-q4
+#
+# Der Projektname ist absichtlich gesetzt: ohne ihn liegt auch diese Datei im Projekt
+# "strata" (Name kommt aus dem Ordner), und ein `down` dieses Dienstes wuerde den
+# Produktionsdienst mitnehmen.
+name: strata-q4
+services:
+  strata-q4:
+    image: localhost/strata:amd-gfx1100
+    container_name: strata-q4
+    restart: unless-stopped
+
+    devices:
+      - /dev/kfd
+      - /dev/dri
+    group_add:
+      - keep-groups
+    cap_add:
+      - IPC_LOCK
+    ulimits:
+      # Wie im Hauptdienst: BYTES, nicht kB, und NICHT -1 (Falle 16). 1M Kontext pinnt
+      # den ganzen KV-Cache zusaetzlich in RAM: bei 1048576 sind das ~7,2 GB nach der
+      # Rechnung aus AGENTS.md - die Grenze hier ist der Grund, weshalb 1M zuerst mit
+      # --kv-resident getestet wird, nicht mit voller VRAM-Ruecklage.
+      memlock:
+        soft: 6000000000
+        hard: 6000000000
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp
+
+    env_file:
+      - .env.q4
+    environment:
+      FAMILY: "${FAMILY:-qwen4-35b-a3b}"
+      MODEL: "${MODEL:-UD-Q4_K_XL}"
+      GGUF_DIR: "${GGUF_DIR:-/data/models}"
+      CONTEXT: "${CONTEXT:-262144}"
+      KV: "${KV:-int8}"
+      VISION: "${VISION:-off}"       # Bildanhang fuegt der q4-Pfad spaeter hinzu (mmproj, 0,9 GB)
+      HOST: 0.0.0.0
+      PORT: "8091"
+      REINSTALL: "${REINSTALL:-0}"
+      CALIBRATE: "${CALIBRATE:-0}"
+      VRAM_RESERVE_MIB: "${VRAM_RESERVE_MIB:-3072}"
+      PLE_IO: "${PLE_IO:-auto}"
+      DRAFTING: "${DRAFTING:-mtp}"
+      ENGINE_ARGS: "${ENGINE_ARGS:-}"
+      # SETUP_ONLY=1: nur installieren (Engine holen, trunk-Ansicht, Pack, MTP-Laufzeit),
+      # das Modell NICHT auf die GPU laden. So laeuft die ~26-GB-Vorbereitung, waehrend
+      # der Produktionsdienst auf der Karte bleibt. Fuer den Messlauf auf 0 setzen.
+      SETUP_ONLY: "${SETUP_ONLY:-0}"
+      # Component-Ordner der Form-Engine (strata-q4-lite) ins Volume holen: ohne diese
+      # Zeile liegt sie im Image-Layer (HOME=/root, XDG_DATA_HOME nicht gesetzt) und
+      # jeder Recreate wirft die 209 MB weg.
+      STRATA_COMPONENTS_DIR: "${STRATA_COMPONENTS_DIR:-/data/components}"
+
+    volumes:
+      - ${Q4_DATA_DIR:-/var/lib/strata-data/q4}:/data:Z
+      # Die zwei UD-Q4_K_XL-Shards vom Test am 2026-12-04 (36 GB) bleiben liegen, wo sie
+      # sind: setup.py erkennt sie ueber die Groesse und laedt nichts neu herunter.
+      # Vorher hierher zeigen lassen: /var/lib/strata-data/q4-test/models
+      - ${Q4_MODEL_DIR:-/var/lib/strata-data/q4-test/models}:/data/models:Z
+
+    ports:
+      - "8091:8091"
+
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fs http://127.0.0.1:8091/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      # Erster Start: Engine-Download + Pack aus 36 GB GGUF.
+      start_period: 1800s

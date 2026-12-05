@@ -19,7 +19,7 @@ ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 LANG=C.UTF-8 \
 
 # Gepinnt, weil das Repo sich schnell bewegt (MIN_ENGINE im Release-Zweig).
 # Update = Tag aendern + `podman compose build`.
-ARG STRATA_REF=v0.2.22
+ARG STRATA_REF=v0.2.28
 ARG GFX_ARCH=gfx1100
 
 RUN apt-get update && apt-get install -y --no-install-recommends \

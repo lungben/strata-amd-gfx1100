@@ -19,8 +19,8 @@ if [ -f /opt/strata/terminal/setup.py ]; then
 fi
 
 DATA="${STRATA_DATA:-/data}"
-FAMILY="${FAMILY:-qwen}"          # qwen | swift | coder | unsloth
-MODEL="${MODEL:-IQ3_S}"           # Q2_0 | IQ2_XS | IQ3_XXS | IQ3_S
+FAMILY="${FAMILY:-qwen}"          # qwen | swift | coder | unsloth | qwen4-35b-a3b
+MODEL="${MODEL:-IQ3_S}"           # Q2_0 | IQ2_XS | IQ3_XXS | IQ3_S | UD-Q4_K_XL ...
 CONTEXT="${CONTEXT:-131072}"
 KV="${KV:-int8}"                  # int8 | q4_0 | k8v4
 VISION="${VISION:-cpu}"           # AMD: nur cpu (kein GPU-Encoder vorhanden)
@@ -31,6 +31,16 @@ API_KEY="${API_KEY:-${STRATA_API_KEY:-}}"   # STRATA_API_KEY als Alternative akz
 VRAM_RESERVE_MIB="${VRAM_RESERVE_MIB:-3072}"
 KV_STREAMING="${KV_STREAMING:-auto}"
 LOW_RAM="${LOW_RAM:-auto}"
+# Qwen4-35B-A3B (FAMILY=qwen4-35b-a3b): eigene Installer-Zweige in setup.py.
+# GGUF_DIR = Ordner mit den eigenen Shard-Dateien (--gguf-dir), PLE = n-Gramm-Tabelle
+# der .strata-Stufen (q4|q8). Beide nur gesetzt, wenn sie gemeint sind.
+GGUF_DIR="${GGUF_DIR:-}"
+PLE="${PLE:-}"
+IS_Q4=0
+case "$FAMILY" in qwen4-*) IS_Q4=1 ;; esac
+# setup.py kennt fuer --vision nur yes|no|none|gpu|cpu. Ein "off" aus einer .env waere
+# ein argparse-Fehler und liesse den Setup-Lauf abbrechen.
+if [ "$VISION" = "off" ]; then VISION="none"; fi
 
 # Stratas eigene Regel Nr. 0 (docs/AI_SETUP.md): nie ohne Key ins Netz freigeben.
 if [ "$HOST" = "0.0.0.0" ] && [ -z "$API_KEY" ]; then
@@ -68,6 +78,21 @@ if [ "${REINSTALL:-0}" = "1" ] || [ ! -f "$cfg" ]; then
     fi
     if [ -n "$VISION_TOKENS" ]; then
         set -- "$@" --vision-tokens "$VISION_TOKENS"
+    fi
+    # Qwen4-35B-A3B: eigene Dateien verwenden statt herunterladen, und der MTP-Layer
+    # wird nur geholt/gebaut, wenn er ausdrücklich genannt ist ("starting a model never
+    # downloads the draft layer" - 0.2.28). DRAFTING=mtp heisst hier --mtp on.
+    if [ -n "$GGUF_DIR" ]; then
+        set -- "$@" --gguf-dir "$GGUF_DIR"
+    fi
+    if [ "$IS_Q4" = "1" ]; then
+        case "${DRAFTING:-}" in
+            mtp) set -- "$@" --mtp on ;;
+            off) set -- "$@" --mtp off ;;
+        esac
+        if [ -n "$PLE" ]; then
+            set -- "$@" --ple "$PLE"
+        fi
     fi
 
     .venv/bin/python "$SETUP" "$@"
@@ -265,7 +290,7 @@ PY
 # crash-loopen laesst (die Engine bricht bei einem unbekannten Flag sofort ab).
 if [ -n "${ENGINE_ARGS:-}" ]; then
     .venv/bin/python - "$cfg" "$ENGINE_ARGS" "$IMGDIR/engine/strata" <<'PY'
-import json, os, shlex, subprocess, sys
+import glob, json, os, shlex, subprocess, sys
 
 path, raw = sys.argv[1], sys.argv[2]
 engine = sys.argv[3] if len(sys.argv) > 3 else "/opt/strata/engine/strata"
@@ -275,6 +300,43 @@ try:
 except (OSError, ValueError) as exc:
     print(f"ENGINE_ARGS: Config nicht lesbar ({exc}) - uebersprungen")
     sys.exit(0)
+
+
+def resolve_engine():
+    """Die Engine, deren --help die Flags kennen muss.
+
+    Bei einem selbst gebauten Image ist das cfg["exe"] (eine Datei). Qwen4-35B-A3B
+    laeuft dagegen auf einer Component-Engine ("component:strata-q4-lite/..."), die
+    unter components/shapes/<shape>/engine/<version>-<plattform>-<backend>/ liegt.
+    Die Hilfe EINER Engine ist ausserdem nicht die der anderen: die q4-Ausfuehrung
+    kennt andere Flags als die von Qwen3.8-Flash-Next.
+    """
+    exe = (cfg.get("exe") or "").strip()
+    if exe and not exe.startswith("component:") and os.path.exists(exe):
+        return exe
+    if exe.startswith("component:"):
+        ref = exe[len("component:"):]
+        comp, _, program = ref.partition("/")
+        program = program or "strata"
+        base = os.environ.get("STRATA_COMPONENTS_DIR") or os.path.join(
+            os.environ.get("XDG_DATA_HOME") or os.path.join(
+                os.path.expanduser("~"), ".local", "share"),
+            "strata", "components")
+        found = []
+        for pat in (os.path.join(base, "engine", "*"),
+                    os.path.join(base, "shapes", "*", "engine", "*")):
+            found += [d for d in glob.glob(pat) if os.path.isdir(d)]
+        for d in sorted(found, reverse=True):        # Namen beginnen mit der Version
+            for cand in (os.path.join(d, program), os.path.join(d, "strata")):
+                if os.path.exists(cand):
+                    return cand
+        print(f"ENGINE_ARGS: Component-Engine {exe} nicht unter {base} gefunden")
+    return engine if os.path.exists(engine) else None
+
+
+engine = resolve_engine()
+if engine is None:
+    print("ENGINE_ARGS: keine Engine zum Pruefen gefunden - Flags ohne Pruefung gesetzt")
 
 want = shlex.split(raw)
 if not want:
@@ -316,6 +378,12 @@ for p in [os.path.join(os.environ.get("XDG_CONFIG_HOME") or
     except (OSError, ValueError):
         pass
 allowed |= {a for a in (cfg.get("args") or []) if a.startswith("--")}
+# Flags, die die Hilfe nicht nennt, die die Engine aber annimmt (--pcie-frac, --adapt-*
+# aus der Kalibrierung): ueber ENGINE_ARGS_ALLOW freigeben. Noetig, weil die Hilfe pro
+# Engine unterschiedlich ist und die settings.json-Kalibrierung nur der Flash-Next-Engine
+# gehoert - ohne diese Freigabe haette die Pruefung sie still aus ENGINE_ARGS geworfen.
+allowed |= {t for t in shlex.split(os.environ.get("ENGINE_ARGS_ALLOW") or "")
+            if t.startswith("--")}
 
 if allowed:
     bad = [t for t in want if t.startswith("--") and t not in allowed]
@@ -459,6 +527,28 @@ try:
 except (OSError, ValueError) as exc:
     print(f"DRAFTING: Config nicht lesbar ({exc}) - uebersprungen")
     sys.exit(0)
+
+# Qwen4-35B-A3B hat einen anderen Schalter als die Qwen-Modelle: dort heisst der
+# Schluessel "drafting", bei Qwen4 "qwen4_mtp_mode" (auto | on | off) neben dem
+# Pfad-Key "qwen4_mtp" (den schreibt setup.py). DFlash2 gibt es fuer Qwen4 nicht.
+is_q4 = (str(cfg.get("exe") or "").startswith("component:strata-q4")
+         or str(cfg.get("arch") or "").startswith("qwen4exp")
+         or any(str(k).startswith("qwen4_") for k in cfg))
+if is_q4:
+    if mode == "dflash2":
+        print("DRAFTING: dflash2 gibt es fuer Qwen4-35B-A3B nicht - Config bleibt, wie sie ist")
+        sys.exit(0)
+    want = {"mtp": "on", "off": "off", "auto": "auto"}[mode]
+    if cfg.get("qwen4_mtp_mode") == want:
+        sys.exit(0)
+    cfg["qwen4_mtp_mode"] = want
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=1)
+    os.replace(tmp, path)
+    print(f"qwen4_mtp_mode gesetzt: {want}")
+    sys.exit(0)
+
 if cfg.get("drafting") == mode:
     sys.exit(0)
 cfg["drafting"] = mode
@@ -499,6 +589,17 @@ if [ "${CALIBRATE:-0}" = "1" ]; then
         ln -sfn "$cfg" "$img"
         echo "Kalibrierung ins Volume uebernommen: $cfg"
     fi
+fi
+
+# SETUP_ONLY=1: nur installieren und die Config anschauen, das Modell NICHT starten.
+# Noetig fuer den ersten Qwen4-Start: der schreibt ~26 GB vorbereitete Dateien und
+# holt die Form-Engine, waehrend auf der Karte schon ein anderes Modell laeuft. Ohne
+# dieses Flag wuerde der Container danach das Qwen4-Modell auf die GPU laden und dem
+# laufenden Dienst die VRAM wegnehmen (Monitore haengen an der Karte, Falle 14).
+if [ "${SETUP_ONLY:-0}" = "1" ]; then
+    echo "SETUP_ONLY=1: Installation beendet, der Server wird nicht gestartet."
+    [ -f "$cfg" ] && echo "Config: $cfg"
+    exit 0
 fi
 
 echo "Starte Strata: $MODEL / $CONTEXT Kontext / $KV KV / Vision $VISION -> Port $PORT"

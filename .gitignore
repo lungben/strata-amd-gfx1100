@@ -6,3 +6,5 @@ data/
 
 # Build-Log (1,3 MB)
 build.log
+# Enthaelt dasselbe API-Key-Secret wie .env
+.env.q4
