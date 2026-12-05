@@ -9,6 +9,10 @@ AMD RX 7900 XTX (gfx1100) über HIP.
 ```bash
 podman compose build                      # Erstbuild ~5 min (10 GB ROCm + Engine-Compile);
                                           # Rebuilds mit Cache Sekunden. Log: build.log
+                                          # Bild 7,18 GB (der ROCm-Testkram wird in derselben
+                                          # RUN weggenommen, Falle 24). Wer die RUN mit dem
+                                          # Engine-Bau aendert, zahlt ROCm-Rad + Engine-Compile
+                                          # neu - genau das war am 2026-12-05 der Fall.
 podman compose up -d                      # Alltag. Nach Image-Neubau: --force-recreate, siehe unten
 podman logs -f strata-iq3s
 podman compose stop
@@ -396,7 +400,11 @@ darüber liegen nur Whiteouts. Nachweis: `df` unveraendert, und die Overlay-Eben
 Richtig: der `rm` muss **in derselben RUN** wie die Installation stehen (im Containerfile jetzt
 an `build-engine.py` haengend), dann landen die Dateien gar nicht in einer Ebene. Preis: die
 Ebene ist damit veraendert, der Build installiert ROCm neu (~10 GB Rad) und compiliert die Engine
-erneut. Zwei Nebenbefunde: `du -sh ~/.local/share/containers/storage` ohne root **unterschreibt**
+erneut (gemessen 5 min, `podman compose build`, Cache fuer alles davor erhalten).
+**Nachweis, dass es so funktioniert:** Bild `3e62af86f827` meldet **7,18 GB statt 12,2 GB**, im
+Container `_rocm_sdk_devel` 3,5 GB, Engine 0.1.75.0, `ldd` 0 fehlende Bibliotheken, `hipcc` +
+`lib/llvm` + `include/` vorhanden; NVMe 166 -> **171 GiB frei** (+4,6 GiB).
+Zwei Nebenbefunde: `du -sh ~/.local/share/containers/storage` ohne root **unterschreibt**
 (13 GB statt 50 GB, etliche Overlay-Verzeichnisse sind für den Nutzer nicht lesbar) — `df` oder
 `du` mit root benutzen. Und: das Bild im laufenden Container ist nicht das, was das Tag anzeigt
 (Falle 1), auch das blockiert das Löschen einer Ebene.
@@ -689,7 +697,8 @@ Flag-Differenz; Kalibrierwerte und ENGINE_ARGS bleiben gültig. A/B gegen das al
 = ±1 % (Rauschboden), Decode-Median Engine-Log 68,3 → **66,1 t/s** (−2,8 %, im Streuband).
 **Für gfx1100 erneut neutral** — der Sprung bringt nichts an Tempo, aber die Control-
 Verbesserungen seit 0.2.23 und die Qwen4-Unterstützung (0.2.26+, siehe Abschnitt
-Qwen4-35B-A3B). Rollback-Anker: **`localhost/strata:0.2.22-ab`** (Image `eb0f8f7df042`).
+Qwen4-35B-A3B). Rollback-Anker: **`localhost/strata:0.2.22-ab`** (Image `eb0f8f7df042`)
+— existiert seit 2026-12-05 nicht mehr, siehe Aufraeum-Notiz weiter oben.
 Der erste Messlauf dieses Sprungs war **ungültig** (Falle **22**: eigener Dienst im
 Messfenster, dazu Falle **23**: nur ein Arm gelaufen) — Zahlen oben stammen aus dem
 zweiten, sauberen Lauf.
@@ -748,6 +757,11 @@ Zweiter Strata-Dienst auf demselben Image, eigenem Volume, Port **8091**: `compo
 (Compose-Projekt `strata-q4` — der Name ist Pflicht, sonst greift ein `down` dieses
 Dienstes die Produktion im Projekt `strata`), `.env.q4`, Umschalter `./use-model.sh q4|iq3s`.
 Modell: `unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** (35B, 3 aktiv), 1M Kontext.
+Der Container wird bei jedem `use-model.sh q4` neu angelegt (der alte ist weg) und benutzt
+dabei das aktuelle Bild — der ROCm-Schnitt aus Falle 24 ist fuer Qwen4 ungefaehrlich: die
+q4-Engine kommt als Component aus dem Volume (`/var/lib/strata-data/q4/components/`) mit
+**eigener** ROCm-Laufzeit, die venv des Bildes ist im q4-Weg nur der Python-Interpreter fuer
+`setup.py`. Volume, Pack, `trunk40.gguf` und MTP-Laufzeit sind von dem Schnitt nicht betroffen.
 
 **Der Upstream-Pfad funktioniert auf gfx1100 vollständig** — der eigene Handbau aus dem
 PR-Zweig ist hinfällig. Erster Start (`./tests/q4-install.sh`, **2,5 min**, Produktion läuft
