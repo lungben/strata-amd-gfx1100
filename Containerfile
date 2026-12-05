@@ -59,6 +59,21 @@ RUN STRATA_ROOT=/opt/strata/terminal .venv/bin/python /tmp/build-engine.py && rm
 # Nur der Build-Baum ist Ballast; engine/ + .venv (ROCm-Laufzeitbibliotheken) bleiben.
 RUN rm -rf terminal/build-hip terminal/build-vision* /root/.cache
 
+# ROCm-Testmaterial wegwerfen: das devel-Wheel bringt 4,8 GB Test-/Benchmark-Kram mit
+# (401 Dateien: rocblas_gtest.data 847 MB, hipblaslt_gtest.data 357 MB, rocblas-test,
+# hipblas-test, hipcub-Tests, dazu clients/matrices 1,4 GB Testmatrizen). Zur Laufzeit
+# braucht nur die Engine lib/ (die Config-lib_dirs zeigen auf _rocm_sdk_devel/lib), und
+# setup.py ruft von dem Zeug nichts auf (geprueft: 0 Fundstellen).
+# Bewusst SENKRECHT geschnitten: hipcc/hipconfig, include/ und lib/llvm bleiben, sonst
+# ist ein Engine-Neubau im laufenden Container (REINSTALL-Pfad) nicht mehr moeglich.
+# Vorher/Nachher im Build-Log:
+#   du -sh .../_rocm_sdk_devel   ->  8,2 GB vor dem Schnitt, rund 3,4 GB danach
+RUN SP=/opt/strata/.venv/lib/python3.12/site-packages/_rocm_sdk_devel \
+    && du -sh "$SP" \
+    && rm -rf "$SP/clients/matrices" \
+    && rm -f "$SP"/bin/*test* "$SP"/bin/*bench* "$SP"/bin/*.data \
+    && du -sh "$SP"
+
 COPY entrypoint.sh /opt/strata/entrypoint.sh
 RUN chmod +x /opt/strata/entrypoint.sh
 
