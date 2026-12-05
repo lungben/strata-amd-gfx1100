@@ -767,6 +767,149 @@ nehmen) und dann messen, ob es ruhig wird.
 
 ---
 
+## Update 0.2.22 → 0.2.28: neutral auf gfx1100 (gemessen 2026-12-05)
+
+`STRATA_REF` in `compose.yaml` und `Containerfile` auf **v0.2.28**, Build über compose,
+gesund nach 31 s. Bild `0762933165c8`, Rollback-Anker **`localhost/strata:0.2.22-ab`**
+(Image `eb0f8f7df042`, Engine 0.1.69).
+
+| | 0.2.22 (alt) | 0.2.28 (neu) |
+|---|---|---|
+| Control (Terminal) | 0.2.22 | 0.2.28 |
+| Engine (selbst gebaut, `engine/BUILD.json`) | 0.1.69 | **0.1.75.0** |
+| ROCm-Pin der venv | 7.10.0a20251120 | identisch |
+| hipBLASLt-Tabelle | `gfx1100-hipblaslt-100200` | identisch |
+| Expert-Cache beim Start | 6917 / 13,13 GiB | **6917 / 13,13 GiB** |
+| Config (`args`, `exe`, Keys) | — | **bytegleich** zum alten Snapshot |
+| `drafting` | mtp | mtp |
+
+Der Config-Vergleich ist gemacht, nicht vermutet: Snapshots beider Stände
+(`cfg-old.json` / `cfg-new.json`) gegeneinander gestellt — keine Flag-Differenz, keine
+neue Keys. Die Kalibrierwerte (0,35 / 0,70 / adapt-*) und `ENGINE_ARGS` bleiben also
+unverändert gültig.
+
+### A/B gegen das alte Bild (neu/alt/alt/neu, kalt, `ROUNDS=1`)
+
+Neues Werkzeug **`tests/ab-image.sh`**: zwei Bilder am selben Volume, ArmenListe
+alternierend, pro Arm Config-Snapshot, Nachweis welcher Engine wirklich läuft über
+`engine/BUILD.json` **und** die Engine-argv (Falle 21), Messung nur aus dem Engine-Log.
+
+Prefill aus `tests/bench-context.py` (Stufen 47.978 / 89.274 / 112.328 Prompt-Tokens,
+die großen Stufen enthalten Prefix-Reuse der vorherigen — siehe Abschnitt „Reproduzieren"):
+
+| Arm | Engine | 48k | 92k | 116k | Decode (Engine-Log, Median) |
+|---|---|---|---|---|---|
+| N1 (neu) | 0.1.75.0 | 3152/s | *1795/s* | 8630/s | 65,1 t/s |
+| O1 (alt) | 0.1.69 | 3132/s | 4710/s | 8687/s | 68,7 t/s |
+| O2 (alt) | 0.1.69 | 3176/s | 4698/s | 8571/s | 68,0 t/s |
+| N2 (neu) | 0.1.75.0 | 3169/s | 4706/s | 8582/s | 66,1 t/s |
+
+**Ergebnis: neutral.** Prefill in allen drei Stufen innerhalb von ±1 % (Rauschboden),
+Decode −2,8 % (66,1 gegen 68,3 t/s Mittel aus O1/O2) — im üblichen Streuband, die
+Engine-Log-Einzelwerte streuen von 62,5 bis 69,0 t/s. *Der 92k-Wert von N1 ist
+verworfen: mein eigener OpenCode-Verkehr lag in diesem Fenster (siehe Falle unten).*
+
+Im selben Stand geprüft: **Vision 4/4**, Live-Decode im Normalbetrieb 71–82 t/s
+(`done:`-Zeilen, Expert-Cache-Treffer 88–90 %), `MemAvailable` 6,0 GiB, freie VRAM
+1901 MiB — alle Werte wie beim Vorgänger.
+
+### Zwei Messfallen, die dieser Lauf gezeigt hat
+
+1. **Der eigene Dienst misst mit.** Jede eigene Antwort ist eine Anfrage an dasselbe
+   Modell — im Engine-Log standen Prompts mit 85.000 bis 205.000 Tokens von mir
+   selbst, und die Bank-Messwerte des ersten Laufs (Prefill 606/s, Decode 3,7 t/s)
+   waren **Warteschlangenzeit hinter meinen eigenen Turns**, nicht Engine-Leistung.
+   Ein A/B-Fenster darf deshalb keine eigenen Turns enthalten: Skript detachiert
+   starten, Antwort beenden, auf die Fertig-Meldung warten. `tests/ab-image.sh` filtert
+   die Engine-Zeilen zusätzlich nach Stufengröße (Prompt ±25 %, Output 300–430 Tokens)
+   und zählt verworfene Zeilen als Beleg für Gegenverkehr.
+2. **`arms_list` mit `sed 's/||/\n/g'` ist ein Blindgänger**, wenn die Liste einfache
+   `|`-Trenner hat: der erste Arm verschluckt die ganze Zeile, die übrigen laufen nie.
+   Getestet wird das mit einer trockenen Ausgabe der Armenliste.
+
+## Qwen4-35B-A3B (UD-Q4_K_XL) als zweiter Dienst: 1M Kontext, Prefill deutlich schneller, Decode unter Flash-Next-Niveau nicht (gemessen 2026-12-05)
+
+Zweiter Dienst auf derselben Karte (Port 8091, `compose.q4.yaml`, Umschalten über
+`./use-model.sh`). Modell: `unsloth/Qwen4-35B-A3B-GGUF` UD-Q4_K_XL, 35B mit 3 aktiven
+Milliarden. Betrieb, Installation und Fallen: `AGENTS.md`, Abschnitt
+„Qwen4-35B-A3B: zweiter, umschaltbarer Dienst".
+
+**Warum der Upstream-Weg jetzt reicht:** der in `AGENTS.md` dokumentierte rdna_gr-Fehler
+(falsche Hyper-Connection-Dimensionen im Drafter, workaround `STRATA_GR_RDNA=0`) ist in
+0.2.26 behoben (`dee3201df`, `da92a291e`). Die vorgebaute Engine der Geometrie `q4_lite`
+kommt aus dem signierten Feed als **0.1.74.1 / Variante `rx7900`**, mit eigener
+ROCm-Laufzeit und der zu unserer venv passenden hipBLASLt-Tabelle (100200). Ein eigener
+Engine-Bau ist nicht mehr nötig.
+
+### Installation
+
+`./tests/q4-install.sh` (SETUP_ONLY, Modell lädt nicht, Produktion läuft weiter): **2,5 min**.
+Erkennt die vorhandenen Shards (36 GB), schreibt `trunk40.gguf` (24,1 GB), Pack
+(`iq_pack.py --compat-bf16`), MTP-Laufzeit aus der BF16-Route (1,72 GB Draft-Layer),
+uniformes Expertenprofil `expert-profile-40x256.bin`.
+
+### MTP-Kette und Kalibrierung (Arme aus `tests/q4-tune.sh`)
+
+Messform wie am 4.12. (alter Handbau): `tests/perf.py` mit Ziel 65536 / 131072 / 262144
+Prompt-Tokens, Decode separat mit 60-Token-Prompt, **nachdem** die Stufe den Kontext gefüllt
+hat. Große Stufen enthalten Prefix-Reuse der vorherigen Stufe (Korpus kumulativ, dazu
+Korpusgrenze von ~35.000 echten Tokens — siehe Anmerkung unten).
+
+| Arm | Engine-Flags | Prefill 63k / 126k / 251k | Decode 63k / 126k / 251k |
+|---|---|---|---|
+| alter Handbau 0.1.73-PR (Referenz 4.12.) | spec 2, gelernt, kvr 131072, Kalibrierung | 3378 / 3506 / 3393 | **95,7 / 90,7 / 84,0** |
+| P0 Feed 0.1.74.1 | Upstream-Standard (verworfen: `--max-context`-Rest aus dem Vorfenster) | 4070 / 6487 / 6554 | 79,1 / 86,5 / 70,5 |
+| P1 | + Kalibrierung (pcie-frac 0,35, adapt-*) | 4252 / 6660 / 6672 | 80,8 / 86,6 / 68,9 |
+| P2 | + `--kv-resident 131072` | 4217 / 6617 / 6670 | 81,1 / 84,4 / 69,5 |
+| P3 | + gelerntes Profil vom 4.12. (spec 4) | 4221 / 6605 / 6633 | 86,3 / 85,0 / 70,3 |
+| S2 | spec 2, gelernt, kvr 131072, Kalibrierung | 4190 / 6565 / 6583 | 85,2 / 89,3 / 71,3 |
+| S3 | spec 3 (Upstream-Standard) | 4195 / 6563 / 6585 | 86,2 / 82,0 / 69,1 |
+| N0 | **MTP aus** (`DRAFTING=off`) | 4243 / 6619 / 6620 | 67,7 / 68,8 / 58,8 |
+
+Drei Ergebnisse:
+
+1. **MTP ist es wert:** ohne Drafter 67,7/68,8/58,8 gegen 85-86/82-89/69-71 mit —
+   **+25 bis +30 %**.
+2. **Die Kettenlänge ist egal geworden.** spec 2 / 3 / 4 liegen innerhalb von ±5 %
+   (85,2-86,3 / 82,0-89,3 / 69,1-71,3). Beim alten Handbau war spec 4 ein Verlust von
+   ~25 % (75,8/73,4/67,2 gegen 95,7/90,7/84,0) — genau das war der rdna_gr-Fehler.
+   Upstream Default (spec 3) bleibt drin.
+3. **Kalibrierung, elastischer KV und das gelernte Profil bringen zusammen nur ~3 %**
+   (P0→P3). Die Kalibrierwerte der Flash-Next-Kiste schaden nicht, sind aber kein Hebel.
+
+### Kontextleiter (`tests/q4-bench.sh`, Engine-Log, Decode = `done:`-Werte)
+
+| Kontext | Prefill | Decode (Engine-Log) | freier RAM |
+|---|---|---|---|
+| 262144 | 4409/s @251k | 90,8 @1k · 79,7 @49k · **76,0 @251k** | 33,0 GiB |
+| 524288 | 3305/s @502k | 91,4 @1k · **69,4 @502k** | 30,2 GiB |
+| 1048576 | 2486/s @1,0M | 91,0 @1k · **61,1 @1,0M** | 24,4 GiB |
+
+1M läuft auf der vorgebauten 0.1.74.1 (die `context_1m`-Grenze „ab 0.1.75" gilt nur für die
+`.strata`-Stufen, nicht für den GGUF-Weg). Der Prefill fällt mit dem Kontext nur moderat
+(4409 → 3305 → 2486/s), der Decode sanft (76 → 69 → 61 t/s). Expert-Cache 6713 Experten /
+13,06 GiB, Treffer 91,6-97,7 %. `--conversation-cache-mib 12032` hängt `serve` automatisch an.
+
+### Einordnung gegen Flash-Next IQ3_S (Produktion)
+
+| | Flash-Next IQ3_S | Qwen4 UD-Q4_K_XL |
+|---|---|---|
+| Kontextmaximum | 262144 | **1048576** (gemessen) |
+| Prefill @49k/92k/116k | 3132-3176 / 4698-4710 / 8571-8687 | 4362 / — / — (4409 @251k) |
+| Decode @kurz / @251k | 66-69 t/s (A/B 0.2.28) · 71-82 t/s im Live-Betrieb | **85-91 t/s** / 71-76 t/s |
+| Engine-RAM | ~53 GiB (MemAvailable 5,2 GiB) | ~29 GiB (MemAvailable 33 GiB) |
+| Qualität (Agent-Code) | **FrontierCode-AA 27,1 %** | 16,1 % (Index 25 gegen 28) |
+
+**Entscheidung:** Flash-Next bleibt der Standard für die Arbeit (Agenten-Coding,
+Werkzeugaufrufe), Qwen4 ist der **Umschalt-Dienst für sehr lange Kontexte** — 4× Kontext,
+schnellerer Prefill, halber RAM-Hunger, dafür spürbar schwächer in Code-Aufgaben. Das
+Tor aus dem Plan („Decode ≥ 90 t/s bei 262144") reißt auch der beste Arm (71,3 t/s bei
+251k, 89,3 bei 126k) — gemessen an der Vergleichszahl des alten Handbaus (84,0) ist die
+Feed-Engine beim Decode sogar 15 % schlechter, beim Prefill aber ~2× schneller.
+
+
+---
+
 ## Durchsatz-Hebel: was nichts bringt (gemessen 2026-10-11)
 
 Ausgangswert, mit `tests/perf.py … 49152 400` direkt vor den Änderungen gemessen:

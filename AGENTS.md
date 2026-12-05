@@ -23,15 +23,27 @@ podman compose stop
 # Werte im laufenden Container prüfen:
 python3 -c "import json;print(json.load(open('/var/lib/strata-data/config/strata-iq3_s.json')))"
 
+# Zweiter Dienst Qwen4-35B-A3B (Port 8091, eigenes Volume, immer nur EINS auf der Karte):
+./use-model.sh q4                      # stoppt Flash-Next, fährt Qwen4 hoch, wartet /health
+./use-model.sh iq3s                    # zurück zur Produktion (der Assistent hängt an 8090)
+./tests/q4-install.sh                  # nur installieren (Engine, trunk40, Pack, MTP) - ohne GPU-Load,
+                                       # Produktion läuft dabei weiter (SETUP_ONLY=1)
+podman compose -p strata-q4 --env-file .env.q4 -f compose.q4.yaml logs -f strata-q4
+podman compose -p strata-q4 --env-file .env.q4 -f compose.q4.yaml up -d --force-recreate
+                                       # ohne -p und --env-file interpoliert podman-compose die
+                                       # Produktions-.env (deren ENGINE_ARGS sind fuer Qwen4 falsch)
+
 # Platz im Podman-Speicher (Storage-Verzeichnis war vor dem Aufraeumen 66 GB):
 du -sh ~/.local/share/containers/storage
 podman images -f dangling=true                # hängende Bilder eines Neubaus: loeschen bringt
                                               # fast nichts, die Ebenen sind geteilt (12,4 GB virtual)
 podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MARKIERTEN Alt-Bildern
                                               # (eigene venv-/Engine-Ebenen): 0.2.1-ab + amd-gfx1100-0145
-                                              # entfernt am 2026-11-06 = 66 -> 42 GB. 0.2.6-ab bleibt
-                                              # als Rollback (Update-Abschnitt 0.2.22); 0.2.6-ab
-                                              # bleibt als älteres Rollback. Niemals
+                                              # entfernt am 2026-11-06 = 66 -> 42 GB. Am 2026-12-05
+                                              # weiter aufgeraeumt: q4-test (12,6 GB) und das Doppel-Tag
+                                              # new-0222 geloescht; vorhanden sind nur noch das aktuelle
+                                              # Bild und der Rollback-Anker 0.2.22-ab (Engine 0.1.69).
+                                              # 0.2.6-ab und 0.2.11-ab sind nicht mehr da. Niemals
                                               # `podman system reset` - wirft alle Images weg (Falle 17)
 ```
 
@@ -320,6 +332,23 @@ Grundpegel der dGPU im gestoppten Zustand (X + ein Monitor): **949 MiB**. Bei 15
 einem Bench nur 344 MiB frei — unter dem X-Bedarf, genau der Bereich von #2065 (Auslagern nach RAM,
 Decode auf wenige tok/s) und Falle 14. **3072 bleibt.**
 
+**22. Der eigene OpenCode-Dienst misst in jedem GPU-Fenster mit — ein A/B braucht ein fenster
+ohne eigene Turns.**
+Jede eigene Antwort ist eine Anfrage an dasselbe Modell: im Engine-Log standen beim
+0.2.28-A/B Prompts mit 85.000 bis 205.000 Tokens von mir selbst. Die erste Messung
+berichtete Prefill 606/s und Decode 3,7 t/s — **Warteschlangenzeit hinter meinen Turns**,
+nicht Engine-Leistung (dieselbe Engine lieferte in denselbe Minuten 3.200/s und 75 t/s).
+Ein Messlauf muss also detachiert gestartet werden (`setsid nohup`), und danach darf **keine
+eigene Anfrage** mehr folgen — auch keine „Status?"-Nachricht mitten im Fenster. Nachweis im
+Nachhinein: die Prompt-Größen im Engine-Log (der Bench liest ~Stufengroesse, eigene Anfragen
+liegen weit daneben). `tests/ab-image.sh` filtert deshalb nach Prompt-Größe (Stufe ±25 %) und
+Output (300-430 Tokens) und meldet die Zahl der nicht zugeordneten Zeilen.
+
+**23. Armenlisten mit `sed 's/||/\n/g'` sind ein Blindgänger, wenn die Liste einfache `|`
+trennt.** Der erste Arm verschluckt die ganze Zeile (`snapshot=cfg-new.json|O1|…`), die
+übrigen Arme laufen nie — der Lauf sieht komplett aus und enthält nur einen Arm. Zerlegen mit
+`read -ra` und drei Feldern pro Zeile, und die Armenliste **vor** dem Messlauf trocken ausgeben.
+
 ---
 
 ## Hardware- und Betriebsgrenzen
@@ -598,6 +627,21 @@ zweirichtig und idempotent; für den A/B wurden die Config-Snapshots
 `localhost/strata:0.2.11-ab` (Image-ID `65648272c12f`), `image:` in `compose.yaml`
 umstellen + `up -d --force-recreate`. 0.2.6-ab bleibt.
 
+Gemessen am **2026-12-05 beim Sprung 0.2.22 → 0.2.28** (Control 0.2.28, selbst gebaute
+Engine **0.1.75.0**): Build über compose, gesund nach **31 s**, Vision **4/4**,
+Expert-Cache **6917 / 13,13 GiB** (unverändert), ROCm-Pin und hipBLASLt-Tabelle
+unverändert. **Config bytegleich** zum alten Stand — Snapshot gegen Snapshot, keine
+Flag-Differenz; Kalibrierwerte und ENGINE_ARGS bleiben gültig. A/B gegen das alte Bild
+(`tests/ab-image.sh`, kalt, Arme neu/alt/alt/neu): Prefill 48k/92k/116k
+**3132–3176 / 4698–4710 / 8571–8687 (alt, 0.1.69) → 3169 / 4706 / 8582 (neu, 0.1.75.0)**
+= ±1 % (Rauschboden), Decode-Median Engine-Log 68,3 → **66,1 t/s** (−2,8 %, im Streuband).
+**Für gfx1100 erneut neutral** — der Sprung bringt nichts an Tempo, aber die Control-
+Verbesserungen seit 0.2.23 und die Qwen4-Unterstützung (0.2.26+, siehe Abschnitt
+Qwen4-35B-A3B). Rollback-Anker: **`localhost/strata:0.2.22-ab`** (Image `eb0f8f7df042`).
+Der erste Messlauf dieses Sprungs war **ungültig** (Falle **22**: eigener Dienst im
+Messfenster, dazu Falle **23**: nur ein Arm gelaufen) — Zahlen oben stammen aus dem
+zweiten, sauberen Lauf.
+
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
 venv — kein sudo, kein System-ROCm. `build-engine.py` ruft `setup.build_engine_hip()`
@@ -635,6 +679,61 @@ nur einen gleichzeitig starten. Ports: Strata 8090, llama-server 8080, Embed 808
   Modell benutzt. `opencode debug config` **liest die Dateien direkt** und zeigt die neue Config
   auch dann — als Beweis für den laufenden Service taugt es nicht. Gegenprobe ohne Neustart:
   `opencode run --standalone` startet einen frischen Process mit frischer Config.
+
+---
+
+## Qwen4-35B-A3B: zweiter, umschaltbarer Dienst (gemessen 2026-12-05)
+
+Zweiter Strata-Dienst auf demselben Image, eigenem Volume, Port **8091**: `compose.q4.yaml`
+(Compose-Projekt `strata-q4` — der Name ist Pflicht, sonst greift ein `down` dieses
+Dienstes die Produktion im Projekt `strata`), `.env.q4`, Umschalter `./use-model.sh q4|iq3s`.
+Modell: `unsloth/Qwen4-35B-A3B-GGUF` **UD-Q4_K_XL** (35B, 3 aktiv), 1M Kontext.
+
+**Der Upstream-Pfad funktioniert auf gfx1100 vollständig** — der eigene Handbau aus dem
+PR-Zweig ist hinfällig. Erster Start (`./tests/q4-install.sh`, **2,5 min**, Produktion läuft
+dabei weiter): `setup.py` erkennt unsere Shard-Dateien über die Größe (kein Download), holt
+die **vorgebaute Form-Engine `strata-q4-lite` 0.1.74.1, Variante `rx7900`** aus dem
+signierten Feed (eigene ROCm-Laufzeit dabei, **hipBLASLt 100200** mit passender Tabelle
+`gfx1100-hipblaslt-100200.txt`), baut `trunk40.gguf` (24,1 GB), Pack, MTP-Laufzeit-Layer
+(BF16-Route) und legt das uniforme Profil `expert-profile-40x256.bin` an.
+
+**Messwerte** (Details in `docs/PERFORMANCE.md`): Prefill bis 1M **kontextunabhängig schnell**
+(4190/6565/6583 t/s @63k/126k/251k, 2486 t/s @1M — 1,9× der alte Handbau), Decode nach
+Kalibrierung 85/89/71 t/s @63k/126k/251k, im Kaltpfad 76 t/s @262k, 69 t/s @524k,
+61 t/s @1M. **1048576 läuft auf der vorgebauten 0.1.74.1** (die 0.1.75-Grenze aus
+`ENGINE_FEATURE_MIN` gilt nur für die `.strata`-Stufen, nicht für den GGUF-Weg).
+Freier RAM bei 1M Kontext: 24,4 GiB (Produktion steht dann).
+
+**Gefundene Fallen:**
+
+- **Der Launcher gewinnt bei Spec-Flags.** `--spec`/`--spec-min-p` gehören **nicht** in
+  ENGINE_ARGS: der Start übersetzt die Config-Keys `qwen4_mtp` + `qwen4_mtp_mode` +
+  `qwen4_mtp_spec` hinten in die argv (`--mtp <rt> --spec K --spec-min-p 0,5`) und
+  überstimmt damit alles Vorherige. Kette also über `qwen4_mtp_spec` (Test: `tests/q4-tune.sh`).
+- **MTP aus bekommt man nur über `DRAFTING=off` in `.env.q4`**, nicht über den Config-Key:
+  der Entrypoint schreibt `qwen4_mtp_mode` bei jedem Start aus `DRAFTING` (bei Qwen4 statt
+  `drafting`). Ein Test, der nur `qwen4_mtp_mode` setzt, wird überschrieben.
+- **ENGINE_ARGS bleibt in `args` der Config stehen.** Nach einem Fenster mit
+  `ENGINE_ARGS=--max-context 1048576` lief der nächste Arm mit 1048576 — der Context steuert
+  aber die Größe des Expert-Caches (`auto` bemisst an `--max-context`, Falle 18). Jedes
+  Messfenster muss den Kontext also ausdrücklich selbst setzen.
+- **Hilfe der q4-Engine lückenhaft wie immer:** `--vram-reserve-mib` fehlt in der Hilfe
+  (204 Zeilen), wird aber akzeptiert (18 Fundstellen im Binary); `--pcie-frac`/`--adapt-*`
+  ebenso. Ohne `ENGINE_ARGS_ALLOW` würfe der Entrypoint sie raus.
+- **`serve` hängt `--conversation-cache-mib ~12 GB` an** (bei 62 GiB RAM). Mit stehender
+  Produktion (5 GiB frei) darf das Qwen4-Modell trotzdem nicht starten — es will die VRAM.
+- **memlock:** bei 1M Kontext mit `--kv int8` pinnt die Engine den ganzen KV-Cache
+  (~12,4 GB nach upstreams eigener Rechnung) und liegt damit über unserem `ulimit
+  memlock=6000000000` — funktioniert trotzdem, weil `cap_add: IPC_LOCK` die weiche Grenze
+  umgeht. Präzisierung zu Falle 18: die Engine hat auch bei Flash-Next schon 10,31 GiB
+  gepinnt, gemessen an der Grenze gescheitert ist nichts.
+- **Wechsel-Regel:** der Assistent hängt an Port 8090. `use-model.sh q4` beendet die eigene
+  Unterhaltung; Messfenster (`tests/q4-bench.sh`, `tests/q4-tune.sh`) fahren am Ende immer
+  die Produktion wieder hoch (Trap).
+- **Füllmaterial der Bänke:** der Korpus (`~/podman/llamacpp`) sind 17 Dateien ≈ **35.000
+  echte Tokens**. Darüber wiederholt `bench-context.py`/`perf.py` den Text — große Stufen
+  sind also optimistisch (Prefix-Reuse plus PLE-Treffer). Gilt für alle großen Zahlen in
+  dieser Datei, nicht nur für Qwen4.
 
 ---
 
