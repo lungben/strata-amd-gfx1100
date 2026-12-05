@@ -54,25 +54,24 @@ RUN python3 -m venv .venv \
 # STRATA_ROOT zeigt auf terminal/: das ist das ROOT, in dem setup.py engine/ anlegt.
 # Als Datei statt RUN <<HEREDOC, weil podman 4.9.3 keine Heredocs im Containerfile kann.
 COPY build-engine.py /tmp/build-engine.py
-RUN STRATA_ROOT=/opt/strata/terminal .venv/bin/python /tmp/build-engine.py && rm -f /tmp/build-engine.py
-
-# Nur der Build-Baum ist Ballast; engine/ + .venv (ROCm-Laufzeitbibliotheken) bleiben.
-RUN rm -rf terminal/build-hip terminal/build-vision* /root/.cache
-
-# ROCm-Testmaterial wegwerfen: das devel-Wheel bringt 4,8 GB Test-/Benchmark-Kram mit
-# (401 Dateien: rocblas_gtest.data 847 MB, hipblaslt_gtest.data 357 MB, rocblas-test,
-# hipblas-test, hipcub-Tests, dazu clients/matrices 1,4 GB Testmatrizen). Zur Laufzeit
-# braucht nur die Engine lib/ (die Config-lib_dirs zeigen auf _rocm_sdk_devel/lib), und
-# setup.py ruft von dem Zeug nichts auf (geprueft: 0 Fundstellen).
-# Bewusst SENKRECHT geschnitten: hipcc/hipconfig, include/ und lib/llvm bleiben, sonst
-# ist ein Engine-Neubau im laufenden Container (REINSTALL-Pfad) nicht mehr moeglich.
-# Vorher/Nachher im Build-Log:
-#   du -sh .../_rocm_sdk_devel   ->  8,2 GB vor dem Schnitt, rund 3,4 GB danach
-RUN SP=/opt/strata/.venv/lib/python3.12/site-packages/_rocm_sdk_devel \
-    && du -sh "$SP" \
+# Der Schnitt auf den ROCm-Testkram MUSS in derselben RUN stecken wie der ROCm-Install:
+# als eigene RUN darunter bleiben die 4,8 GB in der Install-Ebene liegen (die naechste
+# Ebene setzt nur Whiteouts obendrauf) und sind auf der Platte nie frei geworden -
+# nachgemessen am 2026-12-05: Anker geloescht, df unveraendert, die 8,2-GB-Ebene
+# a65c05dadcc9 lag weiter da. Senkrecht geschnitten: hipcc/hipconfig, include/ und
+# lib/llvm (1,8 GB) bleiben, sonst ist ein Engine-Neubau im laufenden Container
+# (REINSTALL-Pfad) nicht mehr moeglich. Zur Laufzeit braucht die Engine nur lib/
+# (die Config-lib_dirs zeigen auf _rocm_sdk_devel/lib); setup.py ruft von dem Testkram
+# nichts auf (geprueft: 0 Fundstellen). Nach dem Schnitt: 3,5 GB statt 8,2 GB.
+RUN STRATA_ROOT=/opt/strata/terminal .venv/bin/python /tmp/build-engine.py \
+    && rm -f /tmp/build-engine.py \
+    && SP=/opt/strata/.venv/lib/python3.12/site-packages/_rocm_sdk_devel \
     && rm -rf "$SP/clients/matrices" \
     && rm -f "$SP"/bin/*test* "$SP"/bin/*bench* "$SP"/bin/*.data \
     && du -sh "$SP"
+
+# Nur der Build-Baum ist Ballast; engine/ + .venv (ROCm-Laufzeitbibliotheken) bleiben.
+RUN rm -rf terminal/build-hip terminal/build-vision* /root/.cache
 
 COPY entrypoint.sh /opt/strata/entrypoint.sh
 RUN chmod +x /opt/strata/entrypoint.sh
