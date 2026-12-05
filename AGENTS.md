@@ -404,6 +404,14 @@ erneut (gemessen 5 min, `podman compose build`, Cache fuer alles davor erhalten)
 **Nachweis, dass es so funktioniert:** Bild `3e62af86f827` meldet **7,18 GB statt 12,2 GB**, im
 Container `_rocm_sdk_devel` 3,5 GB, Engine 0.1.75.0, `ldd` 0 fehlende Bibliotheken, `hipcc` +
 `lib/llvm` + `include/` vorhanden; NVMe 166 -> **171 GiB frei** (+4,6 GiB).
+**Die Regel gilt fuer JEDE spaetere RUN, nicht nur fuer den ROCm-Schnitt.** Nach demselben
+Muster war auch das Wegwerfen des Build-Baums (`terminal/build-hip`, `build-vision*`) eine eigene
+RUN unter dem Engine-Bau: die Build-Ebene misst 6,35 GB, jene Aufräum-RUN nur **3,58 kB** — lauter
+Whiteouts. Nachgemessen in der Zwischen-Ebene (`podman images -a`, dann `podman run --rm --entrypoint
+bash <zwischen-id> du -sh ...`): `build-hip` 137 MB + `build-vision` 2,8 MB, `/root/.cache` gab es
+gar nicht (`PIP_NO_CACHE_DIR=1`). Beide `rm` stecken jetzt in der Bau-RUN; der Gewinn von ~140 MB
+fällt erst beim nächsten Build an (dafür wurde am 2026-12-05 bewusst NICHT neu gebaut — 140 MB gegen
+10 GB ROCm-Nachbezug plus Engine-Compile).
 Zwei Nebenbefunde: `du -sh ~/.local/share/containers/storage` ohne root **unterschreibt**
 (13 GB statt 50 GB, etliche Overlay-Verzeichnisse sind für den Nutzer nicht lesbar) — `df` oder
 `du` mit root benutzen. Und: das Bild im laufenden Container ist nicht das, was das Tag anzeigt

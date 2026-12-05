@@ -63,15 +63,18 @@ COPY build-engine.py /tmp/build-engine.py
 # (REINSTALL-Pfad) nicht mehr moeglich. Zur Laufzeit braucht die Engine nur lib/
 # (die Config-lib_dirs zeigen auf _rocm_sdk_devel/lib); setup.py ruft von dem Testkram
 # nichts auf (geprueft: 0 Fundstellen). Nach dem Schnitt: 3,5 GB statt 8,2 GB.
+# Auch der Build-Baum wird HIER weggenommen, nicht in einer RUN darunter: eine spaetere
+# RUN setzt darueber nur Whiteouts, die Ebene bleibt auf der Platte (Falle 24 in AGENTS.md).
+# Gemessen am 2026-12-05 in der Zwischen-Ebene 5ece8cf5f4dc: terminal/build-hip 137 MB +
+# build-vision 2,8 MB, /root/.cache gab es nicht (PIP_NO_CACHE_DIR=1). engine/ (41 MB) und
+# die .venv bleiben natuerlich drin.
 RUN STRATA_ROOT=/opt/strata/terminal .venv/bin/python /tmp/build-engine.py \
     && rm -f /tmp/build-engine.py \
+    && rm -rf terminal/build-hip terminal/build-vision* /root/.cache \
     && SP=/opt/strata/.venv/lib/python3.12/site-packages/_rocm_sdk_devel \
     && rm -rf "$SP/clients/matrices" \
     && rm -f "$SP"/bin/*test* "$SP"/bin/*bench* "$SP"/bin/*.data \
     && du -sh "$SP"
-
-# Nur der Build-Baum ist Ballast; engine/ + .venv (ROCm-Laufzeitbibliotheken) bleiben.
-RUN rm -rf terminal/build-hip terminal/build-vision* /root/.cache
 
 COPY entrypoint.sh /opt/strata/entrypoint.sh
 RUN chmod +x /opt/strata/entrypoint.sh
