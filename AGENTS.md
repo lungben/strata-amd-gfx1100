@@ -37,6 +37,13 @@ podman compose -p strata-q4 --env-file .env.q4 -f compose.q4.yaml up -d --force-
 du -sh ~/.local/share/containers/storage
 podman images -f dangling=true                # hängende Bilder eines Neubaus: loeschen bringt
                                               # fast nichts, die Ebenen sind geteilt (12,4 GB virtual)
+podman rmi ghcr.io/ggml-org/llama.cpp:full-rocm   # am 2026-12-05 geloescht (25,7 GB): das Bild nutzt
+                                              # weder docker-compose.yml noch docker-compose-vulkan.yml
+                                              # (beide server-rocm / server-vulkan), und kein Container
+                                              # darauf zeigte. Vor dem Loeschen immer beide pruefen:
+                                              #   for c in $(podman ps -a --format '{{.Names}}'); do
+                                              #     podman inspect $c --format '{{.Image}}'; done
+                                              #   grep -rn "full-rocm" ~/podman/llamacpp
 podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MARKIERTEN Alt-Bildern
                                               # (eigene venv-/Engine-Ebenen): 0.2.1-ab + amd-gfx1100-0145
                                               # entfernt am 2026-11-06 = 66 -> 42 GB. Am 2026-12-05
@@ -46,6 +53,24 @@ podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MAR
                                               # 0.2.6-ab und 0.2.11-ab sind nicht mehr da. Niemals
                                               # `podman system reset` - wirft alle Images weg (Falle 17)
 ```
+
+**Platte aufgeraeumt am 2026-12-05 (NVMe vorher 70 GiB frei, nachher 81 GiB):** geloescht — `q4-test`-Bild
+(12,6 GB) und Doppel-Tag `new-0222`, die Handbau-Reste des Qwen4-Versuchs (`q4-test/packs` 782 MB,
+`q4-test/mtp` 281 MB, nirgends gemountet), `llama.cpp:full-rocm` (25,7 GB, siehe oben) und das
+MTP-Quellmaterial `/var/lib/strata-data/mtp/{tensors,mtp-q2_0.gguf,*-inventory*,mtp-manifest.json}`
+(5,7 GB). **`mtp/rt` ist geblieben** — das braucht die Engine. Ein spaeterer `REINSTALL=1` laedt die
+MTP-Tensoren neu (upstreams `tools/mtp_fetch.py` prueft gegen gepinnte Hashes) und baut `rt` erneut.
+
+**35 GB Duplikat, das bleibt:** die Qwen4-Shards liegen zweimal auf der Platte, byte-identisch (per
+`cmp` geprueft) — `/var/lib/strata-data/q4-test/models/` (ext4, im Gebrauch von Strata) und
+`~/podman/llamacpp/models/models--unsloth--Qwen4-35B-A3B-GGUF/` (der HF-Cache, in Gebrauch von
+llama.cpp ueber `LLAMA_CACHE=/models`, Presets `qwen4_35b` und `qwen4_35b_1m`).
+**Hardlinks gehen nicht:** `/home/benjamin` ist ecryptfs, `/var/lib/strata-data` ist ext4 — `ln` meldet
+„Ungueltiger Link ueber Gerategrenzen hinweg", obwohl beide auf derselben NVMe liegen. Zu haben waeren
+die 35 GB nur, indem man den llama.cpp-Cache auf ext4 umzieht (z.B. `/var/lib/llamacpp-models`) und in
+`~/podman/llamacpp/docker-compose.yml` den Mount `./models:/models` umstellt — zusaetzlicher Nutzen:
+llama.cpp lese die GGUFs dann ohne ecryptfs. Nicht gemacht, weil es den llama.cpp-Dienst aendert und
+der nicht getestet werden konnte, waehrend die Karte von Strata belegt ist.
 
 Alle Mess-/Testskripte brauchen den Key in der Umgebung — sie lesen `STRATA_API_KEY`
 oder `API_KEY`, **nicht** die `.env`:
@@ -641,6 +666,14 @@ Qwen4-35B-A3B). Rollback-Anker: **`localhost/strata:0.2.22-ab`** (Image `eb0f8f7
 Der erste Messlauf dieses Sprungs war **ungültig** (Falle **22**: eigener Dienst im
 Messfenster, dazu Falle **23**: nur ein Arm gelaufen) — Zahlen oben stammen aus dem
 zweiten, sauberen Lauf.
+
+**Nachtrag zum selben Sprung (Falle 1, von innen erwischt):** nach dem Build lief der
+Produktionscontainer weiter auf dem 16:17-Bild dieses Tages (`0762933165c8`), waehrend das Tag
+`amd-gfx1100` schon auf dem 17:02-Bild (`10ea006cff09`) stand. Nachweis: `podman inspect strata-iq3s
+--format '{{.Image}}'` gegen `podman images`, und `grep -c SETUP_ONLY /opt/strata/entrypoint.sh` = 0 im
+laufenden Container gegen 11 im markierten Bild. Beide Bilder sind 0.2.28 / Engine 0.1.75.0, der A/B
+bleibt gueltig. Erledigt am 2026-12-05 mit `up -d --force-recreate` (gesund nach 40 s). Nebenbefund:
+das haengende Bild liess sich erst danach loeschen — der laufende Container war sein Beleger.
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die
