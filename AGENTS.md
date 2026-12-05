@@ -54,23 +54,24 @@ podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MAR
                                               # `podman system reset` - wirft alle Images weg (Falle 17)
 ```
 
-**Platte aufgeraeumt am 2026-12-05 (NVMe vorher 70 GiB frei, nachher 81 GiB):** geloescht — `q4-test`-Bild
+**Platte aufgeraeumt am 2026-12-05 (NVMe vorher 70 GiB frei, nachher 149 GiB frei, 87 % belegt):**
+geloescht — `q4-test`-Bild
 (12,6 GB) und Doppel-Tag `new-0222`, die Handbau-Reste des Qwen4-Versuchs (`q4-test/packs` 782 MB,
 `q4-test/mtp` 281 MB, nirgends gemountet), `llama.cpp:full-rocm` (25,7 GB, siehe oben) und das
 MTP-Quellmaterial `/var/lib/strata-data/mtp/{tensors,mtp-q2_0.gguf,*-inventory*,mtp-manifest.json}`
 (5,7 GB). **`mtp/rt` ist geblieben** — das braucht die Engine. Ein spaeterer `REINSTALL=1` laedt die
 MTP-Tensoren neu (upstreams `tools/mtp_fetch.py` prueft gegen gepinnte Hashes) und baut `rt` erneut.
 
-**35 GB Duplikat, das bleibt:** die Qwen4-Shards liegen zweimal auf der Platte, byte-identisch (per
-`cmp` geprueft) — `/var/lib/strata-data/q4-test/models/` (ext4, im Gebrauch von Strata) und
-`~/podman/llamacpp/models/models--unsloth--Qwen4-35B-A3B-GGUF/` (der HF-Cache, in Gebrauch von
-llama.cpp ueber `LLAMA_CACHE=/models`, Presets `qwen4_35b` und `qwen4_35b_1m`).
-**Hardlinks gehen nicht:** `/home/benjamin` ist ecryptfs, `/var/lib/strata-data` ist ext4 — `ln` meldet
-„Ungueltiger Link ueber Gerategrenzen hinweg", obwohl beide auf derselben NVMe liegen. Zu haben waeren
-die 35 GB nur, indem man den llama.cpp-Cache auf ext4 umzieht (z.B. `/var/lib/llamacpp-models`) und in
-`~/podman/llamacpp/docker-compose.yml` den Mount `./models:/models` umstellt — zusaetzlicher Nutzen:
-llama.cpp lese die GGUFs dann ohne ecryptfs. Nicht gemacht, weil es den llama.cpp-Dienst aendert und
-der nicht getestet werden konnte, waehrend die Karte von Strata belegt ist.
+**Qwen4-Shards jetzt nur noch einmal (2026-12-05):** die Shards lagen byte-identisch zweimal auf der
+Platte (per `cmp` geprueft) — hier unter `/var/lib/strata-data/q4-test/models/` (ext4, im Gebrauch von
+Strata) und im llama.cpp-HF-Cache `~/podman/llamacpp/models/models--unsloth--Qwen4-35B-A3B-GGUF/`
+(35 GB, gebraucht ueber `LLAMA_CACHE=/models` von den Presets `qwen4_35b` / `qwen4_35b_1m`).
+**Hardlinks waren nicht moeglich:** `/home/benjamin` ist ecryptfs, `/var/lib/strata-data` ist ext4 —
+`ln` meldet „Ungueltiger Link ueber Gerategrenzen hinweg", obwohl beides auf derselben NVMe liegt.
+Entschieden: die **llama.cpp-Kopie ist geloescht** (inkl. `mmproj-BF16.gguf`, 0,8 GB). llama.cpp kann
+Qwen4 damit nicht mehr laden — die Presets stehen dort weiter als Messdokumentation, ein Start versucht
+neu zu laden; zurueckzuholen mit `~/podman/llamacpp/models/pre-download-qwen4-35b.sh`. In den
+llama.cpp-Dateien (`models/models.ini`, `AGENTS.md`) ist das vermerkt.
 
 Alle Mess-/Testskripte brauchen den Key in der Umgebung — sie lesen `STRATA_API_KEY`
 oder `API_KEY`, **nicht** die `.env`:

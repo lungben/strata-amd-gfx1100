@@ -130,7 +130,11 @@ Shard-Dateien (kein erneuter Download), holt die vorgebaute Engine der Geometrie
 `q4_lite` für die RX 7900 (209 MB, aus dem signierten Update-Feed), baut daraus die
 Trunk-Ansicht (~24 GB) und den Pack und legt den MTP-Laufzeit-Layer an. Das ist Arbeit
 für Disk und CPU, der Port ist solange zu. Ohne die ~26 GB vorbereitete Dateien auf der
-NVMe startet nichts.
+NVMe startet nichts. Sie liegen unter `/var/lib/strata-data/q4-test/models` — trotz des
+Namens die **einzige** Kopie dieser GGUFs auf dem Rechner (die zweite im llama.cpp-Cache ist
+2026-12-05 gelöscht). Warum der Ordner nicht gelöschter Testkram ist, steht dort in
+`README-NICHT-LOESCHEN.txt`; ein Umbenennen verlangt den Pfad in `.env.q4` (`Q4_MODEL_DIR`)
+und danach ein Recreate des q4-Dienstes.
 
 Für die Installation allein (ohne das Modell auf die Karte zu lassen) gibt es
 `SETUP_ONLY=1` in `.env.q4`, eingerichtet von `./tests/q4-install.sh`. Das ist der Weg,
