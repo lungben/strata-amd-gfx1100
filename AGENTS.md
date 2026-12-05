@@ -48,14 +48,27 @@ podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MAR
                                               # (eigene venv-/Engine-Ebenen): 0.2.1-ab + amd-gfx1100-0145
                                               # entfernt am 2026-11-06 = 66 -> 42 GB. Am 2026-12-05
                                               # weiter aufgeraeumt: q4-test (12,6 GB) und das Doppel-Tag
-                                              # new-0222 geloescht; vorhanden sind nur noch das aktuelle
-                                              # Bild und der Rollback-Anker 0.2.22-ab (Engine 0.1.69).
-                                              # 0.2.6-ab und 0.2.11-ab sind nicht mehr da. Niemals
-                                              # `podman system reset` - wirft alle Images weg (Falle 17)
+                                              # new-0222 geloescht.
+                                              # Stand 2026-12-05 abends: es gibt KEINEN lokalen
+                                              # Rollback-Anker mehr. 0.2.22-ab (eb0f8f7df042) und das
+                                              # fuer den Schnitt gesetzte 0.2.28-ab (10ea006cff09) sind
+                                              # weg, ebenso llama.cpp:server-rocm (e7b7f6789957) - die
+                                              # beiden letzten nicht von dieser Session geloescht
+                                              # (Nachweis: um 20:03 noch in `podman images`, danach weg,
+                                              # auch als Bild-ID nicht mehr vorhanden; NVMe +17 GB).
+                                              # Rollback auf ein aelteres Strata-Release heisst jetzt:
+                                              # `STRATA_REF=v0.2.22 podman compose build` (Engine-Compile
+                                              # neu, ~5-10 min). llama.cpp zieht server-rocm beim
+                                              # naechsten Start selbst neu (23 GB).
+                                              # Nie `podman system reset` - wirft alles weg (Falle 17)
 ```
 
-**Platte aufgeraeumt am 2026-12-05 (NVMe vorher 70 GiB frei, nachher 149 GiB frei, 87 % belegt):**
-geloescht — `q4-test`-Bild
+**Platte aufgeraeumt am 2026-12-05 (vorher 70 GiB frei, am Abend 166 GiB, 86 % belegt).**
+Davon gehen auf diese Session zurück: Qwen4-Cache bei llama.cpp (35 GB), `llama.cpp:full-rocm`
+(25,7 GB), MTP-Quellmaterial (5,7 GB), Handbau-Reste (1,1 GB), `q4-test`-Bild (12,6 GB) und das
+Doppel-Tag `new-0222`. Die restlichen ~17 GB fielen beim Verschwinden von `0.2.22-ab` und
+`server-rocm`, das **nicht** von dieser Session ausgelöst wurde (siehe Anker-Notiz oben).
+Geloescht — `q4-test`-Bild
 (12,6 GB) und Doppel-Tag `new-0222`, die Handbau-Reste des Qwen4-Versuchs (`q4-test/packs` 782 MB,
 `q4-test/mtp` 281 MB, nirgends gemountet), `llama.cpp:full-rocm` (25,7 GB, siehe oben) und das
 MTP-Quellmaterial `/var/lib/strata-data/mtp/{tensors,mtp-q2_0.gguf,*-inventory*,mtp-manifest.json}`
@@ -374,6 +387,19 @@ Output (300-430 Tokens) und meldet die Zahl der nicht zugeordneten Zeilen.
 trennt.** Der erste Arm verschluckt die ganze Zeile (`snapshot=cfg-new.json|O1|…`), die
 übrigen Arme laufen nie — der Lauf sieht komplett aus und enthält nur einen Arm. Zerlegen mit
 `read -ra` und drei Feldern pro Zeile, und die Armenliste **vor** dem Messlauf trocken ausgeben.
+
+**24. `rm -rf` in einer eigenen RUN-Ebene macht ein Bild nicht kleiner.** Aufraeumen des
+ROCm-Testkrams (4,8 GB in `_rocm_sdk_devel`) als RUN *nach* dem ROCm-Install: das Bild meldet
+weiter 12,2 GB, und das Löschen des Alt-Bildes gab nichts frei — die schwere Ebene bleibt,
+darüber liegen nur Whiteouts. Nachweis: `df` unveraendert, und die Overlay-Ebene
+`~/.local/share/containers/storage/overlay/<id>/diff/...` mit den 8,2 GB lag weiter da.
+Richtig: der `rm` muss **in derselben RUN** wie die Installation stehen (im Containerfile jetzt
+an `build-engine.py` haengend), dann landen die Dateien gar nicht in einer Ebene. Preis: die
+Ebene ist damit veraendert, der Build installiert ROCm neu (~10 GB Rad) und compiliert die Engine
+erneut. Zwei Nebenbefunde: `du -sh ~/.local/share/containers/storage` ohne root **unterschreibt**
+(13 GB statt 50 GB, etliche Overlay-Verzeichnisse sind für den Nutzer nicht lesbar) — `df` oder
+`du` mit root benutzen. Und: das Bild im laufenden Container ist nicht das, was das Tag anzeigt
+(Falle 1), auch das blockiert das Löschen einer Ebene.
 
 ---
 
