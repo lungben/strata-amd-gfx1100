@@ -329,7 +329,7 @@ Verbunden über die **verkabelte** Schnittstelle — `enp14s0` hat die Default-R
 
 | Feld | Wert |
 |---|---|
-| URL | `http://192.168.1.74:8090/v1` |
+| URL | `http://<server-ip>:8090/v1` (LAN-Adresse dieser Maschine, hier die verkabelte `enp14s0`) |
 | API-Key | identisch zu `API_KEY` in `.env` |
 | Modell | kommt automatisch aus `/v1/models`: `qwen3.8-flash-next-iq3_s` |
 
@@ -351,9 +351,9 @@ andere ist HTTP 400, kein stiller Fallback.
 Maschine aus prüfen:
 
 ```bash
-curl -s -m 5 http://192.168.1.74:8090/health     # auf 192.168.1.24 ausfuehren
+curl -s -m 5 http://<server-ip>:8090/health     # auf dem anderen Rechner ausfuehren
 # /health antwortet ohne Key. Bei Timeout oder keine Verbindung:
-sudo ufw allow from 192.168.1.24 to any port 8090 proto tcp
+sudo ufw allow from <client-ip> to any port 8090 proto tcp
 ```
 
 ---
@@ -395,7 +395,7 @@ vor **jeder** Kontextstufe neu starten (`podman restart llama-server`).
 | HTTP 400 „Kontextüberschreitung" | Prompt zu lang. Faustregel hier: 2,8 Token pro Wort (Code dichter als Prosa). `max_tokens` allein ist seit aktiviertem `fit_max_tokens` kein Grund mehr für 400 |
 | Änderung über `POST /config` war nach einem Recreate weg | Der Schreibvorgang ersetzt den Symlink `/opt/strata/strata-<modell>.json` durch eine echte Datei im Image-Layer. `entrypoint.sh` holt sie beim nächsten Start ins Volume zurück |
 | llama.cpp startet nicht / OOM | Strata läuft noch — GPU ist belegt. `podman compose stop` |
-| Anderer Rechner kommt nicht an Port 8090 heran | `ufw` ist aktiv. Test von der anderen Maschine: `curl -s -m 5 http://192.168.1.74:8090/health` (antwortet ohne Key). Freischalten: `sudo ufw allow from 192.168.1.24 to any port 8090 proto tcp`. Erste Adresse ist die verkabelte `enp14s0` (192.168.1.74), nicht die WLAN-Adresse |
+| Anderer Rechner kommt nicht an Port 8090 heran | `ufw` ist aktiv. Test von der anderen Maschine: `curl -s -m 5 http://<server-ip>:8090/health` (antwortet ohne Key). Freischalten: `sudo ufw allow from <client-ip> to any port 8090 proto tcp`. Benutzen Sie die verkabelte Adresse (`enp14s0`, sie hat die Default-Route), nicht die WLAN-Adresse |
 
 ---
 

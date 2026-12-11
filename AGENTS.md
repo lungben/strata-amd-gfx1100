@@ -236,7 +236,7 @@ Engine sehr wohl annimmt: `--pcie-frac`, `--adapt-every`, `--adapt-swaps`, `--ad
 aus dem `calibration`-Eintrag von settings.json ∪ Flags, die bereits in `args` stehen.
 
 **13. Der Router-DNS blockiert das PyPI-CDN — und `podman compose build` meldet einen
-Erfolg, der keiner ist.** Gemessen am 2026-10-18: die Fritzbox (DNS 192.168.1.240) lieferte
+Erfolg, der keiner ist.** Gemessen am 2026-10-18: der Router-DNS lieferte
 für `files.pythonhosted.org` die Fake-Antwort `0.0.0.0`/`::` (Adblock-Liste) → pip bricht mit
 Connection refused, waehrend GitHub laeuft. `podman compose build` gab trotzdem **Exit 0**
 (`BUILD_OK`), obwohl buildah mit `Error: building at STEP 8` abbrach — Nachweis ist immer die

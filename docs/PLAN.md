@@ -39,7 +39,7 @@ Begründung in `docs/PERFORMANCE.md`, Betriebsdetails in `AGENTS.md`.*
 | Kernel | 7.0.0-38-generic (Ubuntu-24.04-Basis → Linux Mint 22.x) |
 | Podman | 4.9.3 + podman-compose 1.0.6 (gleiche Provider-Kette wie `~/podman/llamacpp`) |
 | Storage | `/` und `/home` = dieselbe NVMe (`nvme0n1p5`), **241 GB frei** |
-| IP | 192.168.1.74 |
+| IP | LAN-Adresse (DHCP, verkabelt) |
 
 `podman system df`: 49,7 GB Images + 58,9 GB Container, davon **~107 GB reclaimable** —
 bei Platznot: `podman image prune`.
@@ -302,7 +302,7 @@ data/
 | 3 | Erster Start: Download + Pack + MTP + Server | `podman compose up -d && podman logs -f strata-iq3s` | **~2 h @ 100 Mbit/s** (88 GB) |
 | 4 | Smoke-Test | `curl -H "Authorization: Bearer $STRATA_API_KEY" http://127.0.0.1:8090/health` | 2 min |
 | 5 | Benchmark gegen 24,5-tok/s-Baseline | siehe §7 | 1–2 h |
-| 6 | Anbindung OpenCode / Open WebUI | baseURL `http://192.168.1.74:8090/v1` | — |
+| 6 | Anbindung OpenCode / Open WebUI | baseURL `http://<server-ip>:8090/v1` | — |
 
 **Zu Schritt 0** (erwartetes Ergebnis, vorab notiert):
 
