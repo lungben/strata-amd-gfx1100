@@ -815,7 +815,12 @@ gleiche Logits, Tempo x0,997 bis x1,010). Die großen Qwen4-Gewinne aus 0.2.33/0
 upstream schreibt das ausdrücklich. Bild **`0ce9afa02219`**, 7,14 GB (alt 7,18 GB).
 **Kein Rollback-Anker gesetzt** (bewusst, Platte): das alte Bild wurde durch den Neubau nur
 dangle (`3e62af86f827`) und war als Bild-ID-Arm trotzdem messbar; Rollback heißt
-`STRATA_REF=v0.2.28 podman compose build` + `up -d --force-recreate`. Neu im Betrieb:
+`STRATA_REF=v0.2.28 podman compose build` + `up -d --force-recreate`. Stand nach dem Lauf:
+das alte Bild hängt **weiter unmarkiert** in `podman images -a` (12 days, 7,18 GB virtual —
+`podman image exists 3e62af86f827` ist der Nachweis), plus sechs Zwischen-Ebenen des neuen
+Builds. Weil der Neubau auch venv/ROCm/Engine neu gebaut hat, sind die Ebenen des alten
+Bildes **nicht** geteilt: `podman rmi 3e62af86f827` gibt echten Platz (AGENTS-Falle 24),
+solange kein Container darauf zeigt — der Produktionscontainer läuft schon auf dem neuen. Neu im Betrieb:
 Falle **25** (`auto` = DFlash2 für Flash-Next, `DRAFTING=mtp` ist jetzt Pflicht), Falle **26**
 (`--kv-grow` auf Linux/RX 7900 faultet), Falle **27** (gelerntes Expert-Profil steckt in der
 Engine-argv, nicht in der Config). Neu gemessen und **abgelehnt**: `STRATA_REPEATABLE=1`
