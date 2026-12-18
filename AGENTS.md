@@ -467,6 +467,40 @@ ausgeliefertes Profil"** — welches lief, steht nur in
 
 ---
 
+**28. Der Qwen4-Dienst hält an seiner Volume-Component fest — ein Strata-Update bringt ihm nichts.**
+Nach dem Sprung auf 0.2.34 läuft der q4-Dienst (GGUF **UD-Q4_K_XL**) unverändert auf
+`/var/lib/strata-data/q4/components/shapes/q4_lite/engine/0.1.74.1-linux-x86_64-hip-rx7900`
+(Nachweis: die Engine-argv des Containers zeigt genau diesen Pfad, nicht
+`/opt/strata/terminal/engine`). Upstream nimmt `strata-q4-lite` zwar aus allen Paketen und
+schiebt die **.strata-Stufen** (Compact/Balanced/Ultra) auf die main-Engine
+(`strata models move-to-main`, `--check` sagt vorher, ob ein Config-File umzieht) — ein
+**installierter GGUF-Bau bleibt aber, wo er ist**. Praktische Folgen:
+
+* Die Qwen4-Tempo-Gewinne von 0.2.33/0.2.34 (RX 7900: Prompt ×1,15 … ×2,00, Schreiben
+  +17 … +29 %) sind bei uns **nicht angekommen** — die q4-Engine ist 0.1.74.1, das Bild hat
+  nur die Flash-Next-Engine 0.1.84 gebaut.
+* Ein Update des Bildes ändert daran nichts. Die Component holen/updaten: der
+  Engine-Schritt läuft im **Setup-Pfad** (`qwen4_engine_first` → `engine_step`), also
+  `REINSTALL=1` in `.env.q4` + Neustart des q4-Dienstes (Falle 3: danach wieder auf 0).
+  Das kann auch die Route neu entscheiden und trunk40/Pack neu vorbereiten — Messfenster
+  mit stehender Flash-Next-Produktion ist dafür falsch, `use-model.sh` bzw.
+  `tests/q4-bench.sh` (Trap) ist der richtige Rahmen.
+* Von Hand die Component-Löschen ist der billigste Test NICHT: ohne Package im Volume und
+  ohne Setup-Lauf startet der Dienst gar nicht erst.
+
+**29. Ein Leiter-Arm, der `ENGINE_ARGS` überschreibt, verliert die Kalibrierung — und löscht sie am Ende aus der `.env`.**
+`tests/q4-bench.sh` setzte für die Kontextstufen `ENGINE_ARGS=--max-context <ctx>` und
+nahm damit alles andere raus; beim 2026-12-18-Lauf fuhren die Arme 524288 und 1048576
+`--kv-resident 32768` und das uniforme `expert-profile-40x256.bin` statt
+`--kv-resident 131072` plus gelerntem Profil (Nachweis: Engine-argv pro Arm). Der
+Aufräum-Satz `sed -i '/^ENGINE_ARGS=.*max-context/d'` war auch der Grund, weshalb
+`.env.q4` seine kalibrierte `ENGINE_ARGS`-Zeile nach dem Fenster vom 5.12. verloren hatte —
+sie stand danach nur noch in der Config. Behoben: Basis wird vor dem Leiter gelesen
+(`ENGINE_BASE`), jeder Arm hängt `--max-context` daran, und `restore_envq4` (auch im Trap)
+schreibt die Basis zurück. `.env.q4` nennt die Kalibrierung jetzt wieder ausdrücklich.
+
+---
+
 ## Hardware- und Betriebsgrenzen
 
 **Datenverzeichnis muss auf ext4 liegen, nicht im ecryptfs-Home.**
@@ -889,6 +923,17 @@ Freier RAM bei 1M Kontext: 24,4 GiB (Produktion steht dann).
   echte Tokens**. Darüber wiederholt `bench-context.py`/`perf.py` den Text — große Stufen
   sind also optimistisch (Prefix-Reuse plus PLE-Treffer). Gilt für alle großen Zahlen in
   dieser Datei, nicht nur für Qwen4.
+
+**Nachtrag 2026-12-18 (Bild 0.2.34, q4-Dienst unverändert gemessen):** der q4-Container
+startet nach dem Bild-Update gesund in **15–21 s** und läuft weiter auf seiner
+Volume-Component **0.1.74.1** (`shapes/q4_lite/engine/…-hip-rx7900`), weder Umzug noch
+eine Fehlermeldung — siehe neue Falle **28**. Werte dieses Fensters (Arm A,
+`qwen4_mtp_spec 3`, Stufen 1k/48k/251k, Engine-Log): Prefill 48k **4373/s**, 251k
+**4338/s**, Decode-Median **78,2 t/s**; Leiter 524288 **3266/s**, 1048576 **2477/s**
+(letztere beide Arm-Arme **ohne** unsere Kalibrierung, Falle **29** — die Zahl ist also zu
+pessimistisch für den späteren Betrieb). Der Vergleich gegen die Tabelle vom 5.12. ist
+**kein** Versionsvergleich: andere Stufen, anderer Korpus-Stand, andere Arme — gemessen
+werden Versionsunterschiede nur A/B im selben Fenster.
 
 ---
 

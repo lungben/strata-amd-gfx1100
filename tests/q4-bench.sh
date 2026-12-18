@@ -30,9 +30,11 @@ PRODNAME="${PRODNAME:-strata-iq3s}"
 ENVF="${ENVF:-.env.q4}"
 CFG="${CFG:-/var/lib/strata-data/q4/config/strata-qwen4-35b-a3b-ud-q4_k_xl.json}"
 COMPDIR="${COMPDIR:-/var/lib/strata-data/q4/components}"
-# Ab 0.2.34 gibt es keine q4-lite-Component mehr: Qwen4 laeuft auf der main-Engine, deren
-# Component-Ordner heisst nicht mehr q4_lite. Deshalb nach ALLEN shapes suchen (sort -V
-# haelt die neueste Version oben).
+# Nicht auf q4_lite festnageln: 0.2.34 liefert kein strata-q4-lite-Paket mehr, und die
+# .strata-Stufen ziehen auf die main-Engine um. Ein installierter GGUF-Bau (unser
+# UD-Q4_K_XL) laesst dagegen seine Component im Volume liegen - gemessen 2026-12-18:
+# er lief weiter auf shapes/q4_lite/engine/0.1.74.1-...-hip-rx7900. Nach ALLEN shapes
+# suchen deckt beide Wege ab (sort -V haelt die neueste Version oben).
 ENGINE_DIR="$(ls -1d "$COMPDIR"/shapes/*/engine/*/ 2>/dev/null | sort -V | tail -1)"
 STAGE="${STAGE:-262144}"
 LADDER="${LADDER-524288 1048576}"
@@ -124,8 +126,17 @@ sweep(){
   log "  Sweep $tag fertig (${dur}s)"
 }
 
+restore_envq4(){                    # ENGINE_ARGS auf die Basis zurueck (ohne Leiter-Zusatz)
+  if [ -n "${ENGINE_BASE:-}" ]; then
+    sed -i "/^ENGINE_ARGS=/d" "$ENVF"; printf 'ENGINE_ARGS=%s\n' "$ENGINE_BASE" >> "$ENVF"
+  else
+    sed -i '/^ENGINE_ARGS=.*max-context/d' "$ENVF"
+  fi
+}
+
 restore_production(){
   log "== Produktion wieder hoch ($PRODNAME)"
+  restore_envq4
   compose_q4 stop >>"$LOG" 2>&1 || true
   podman compose up -d >>"$LOG" 2>&1
   local t0; t0=$(date +%s)
@@ -188,9 +199,15 @@ while IFS='|' read -r arm spec envline; do
   sweep "$arm" "$STAGES"
 done < <(arms_list)
 
+# Die Leiter-Arme brauchen ihre Kontextgroesse ZUSAMMEN mit der Grundeinstellung aus
+# ENGINE_ARGS. Nur --max-context setzen verliert alles, was in ENGINE_ARGS steht:
+# nachgemessen 2026-12-18 fuhren 524288/1048576 dann --kv-resident 32768 und das uniforme
+# 40x256-Profil statt der Kalibrierung vom 5.12. - die Leiterwerte waren damit gemessen,
+# aber nicht mit dem Stand, der spaeter laeuft.
+ENGINE_BASE="$(grep '^ENGINE_ARGS=' "$ENVF" | head -1 | cut -d= -f2-)"
 for ctx in $LADDER; do
-  log "-- Leiter: Kontext $ctx"
-  set_env "ENGINE_ARGS=--max-context $ctx"
+  log "-- Leiter: Kontext $ctx (Basis-ENGINE_ARGS: ${ENGINE_BASE:-keine})"
+  set_env "ENGINE_ARGS=${ENGINE_BASE:+$ENGINE_BASE }--max-context $ctx"
   compose_q4 up -d --force-recreate >>"$LOG" 2>&1
   if ! wait_health 8091; then
     log "   Kontext $ctx startet nicht"
@@ -200,7 +217,7 @@ for ctx in $LADDER; do
   show_engine
   sweep "ctx$ctx" "1024 $ctx"
 done
-sed -i '/^ENGINE_ARGS=.*max-context/d' "$ENVF"
+restore_envq4
 
 DONE=1
 log "== Messlauf durch, $Q4NAME wird gestoppt"

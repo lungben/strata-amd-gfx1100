@@ -996,6 +996,34 @@ Feed-Engine beim Decode sogar 15 % schlechter, beim Prefill aber ~2× schneller.
 
 ---
 
+### Nachtrag zum Bild-Update 0.2.34: der Qwen4-Dienst hat seine alte Engine behalten (2026-12-18)
+
+Nach dem Update des gemeinsamen Bildes startet `strata-q4` wieder gesund in **15–21 s**,
+läuft aber weiter auf der Component aus dem Volume —
+`components/shapes/q4_lite/engine/0.1.74.1-linux-x86_64-hip-rx7900/strata` (Nachweis:
+Engine-argv). Upstream entfernt `strata-q4-lite` aus allen Paketen und schiebt die
+**.strata-Stufen** auf die main-Engine (`strata models move-to-main`, mit `--check` als
+Trockentest), ein **installierter GGUF-Bau bleibt aber auf seinem alten Stand**. Folge:
+die gemeldeten Qwen4-Gewinne auf RX 7900 (Prompt ×1,15 … ×2,00, Schreiben +17 … +29 %,
+MTP draftet 4 statt 3 Token) sind bei uns **nicht aktiv**.
+
+Messfenster an dem Tag (`tests/q4-bench.sh`, Arm A = `qwen4_mtp_spec 3`, ROUNDS 1):
+
+| Arm | Stufen | Prefill (Engine-Log) | Decode (Engine-Log, Median) |
+|---|---|---|---|
+| A | 48.103 / 251.619 | 4373/s · 4338/s | 78,2 t/s |
+| ctx524288 | 502.953 | 3266/s | 90,7 t/s (2 Werte) |
+| ctx1048576 | 1.005.662 | 2477/s | 90,1 t/s (2 Werte) |
+
+**Diese Zahlen sind kein Versionsvergleich** gegen die Tabelle vom 5.12. (andere Stufen,
+anderer Korpus-Stand, andere Arme) und die beiden Leiter-Arme liefen außerdem **ohne**
+unsere Kalibrierung: der Leiter setzte `ENGINE_ARGS=--max-context …` und verlor dabei
+`--kv-resident 131072` und das gelernte Profil (die Arme fuhren 32768 und das uniforme
+40×256). Behoben in `tests/q4-bench.sh` (Basis wird gehalten und im Trap zurückgeschrieben)
+und in `.env.q4` wieder explicit gesetzt — AGENTS.md, Falle 29. Wer die neuen Qwen4-Kernel
+will: Engine-Schritt im Setup-Pfad des q4-Dienstes (`REINSTALL=1` in `.env.q4`,
+Messfenster mit stehender Produktion vermeiden, AGENTS.md Falle 28).
+
 ## Durchsatz-Hebel: was nichts bringt (gemessen 2026-10-11)
 
 Ausgangswert, mit `tests/perf.py … 49152 400` direkt vor den Änderungen gemessen:
