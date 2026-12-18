@@ -204,10 +204,15 @@ done < <(arms_list)
 # nachgemessen 2026-12-18 fuhren 524288/1048576 dann --kv-resident 32768 und das uniforme
 # 40x256-Profil statt der Kalibrierung vom 5.12. - die Leiterwerte waren damit gemessen,
 # aber nicht mit dem Stand, der spaeter laeuft.
+# Die Basis kann seit 18.12. selbst --max-context tragen (in .env.q4 steht der Betriebswert,
+# damit er nach einem Leiter-Fenster nicht driftet). Fuer die Arme muss der raus, sonst
+# stehen zwei --max-context in einer Zeile.
+strip_ctx(){ printf '%s' "$1" | sed -E 's/[[:space:]]*--max-context[[:space:]]+[0-9]+//g'; }
 ENGINE_BASE="$(grep '^ENGINE_ARGS=' "$ENVF" | head -1 | cut -d= -f2-)"
+ENGINE_BASE_NC="$(strip_ctx "$ENGINE_BASE")"
 for ctx in $LADDER; do
-  log "-- Leiter: Kontext $ctx (Basis-ENGINE_ARGS: ${ENGINE_BASE:-keine})"
-  set_env "ENGINE_ARGS=${ENGINE_BASE:+$ENGINE_BASE }--max-context $ctx"
+  log "-- Leiter: Kontext $ctx (Basis-ENGINE_ARGS: ${ENGINE_BASE_NC:-keine})"
+  set_env "ENGINE_ARGS=${ENGINE_BASE_NC:+$ENGINE_BASE_NC }--max-context $ctx"
   compose_q4 up -d --force-recreate >>"$LOG" 2>&1
   if ! wait_health 8091; then
     log "   Kontext $ctx startet nicht"

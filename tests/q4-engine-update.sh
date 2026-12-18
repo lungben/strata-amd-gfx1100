@@ -22,7 +22,9 @@ export API_KEY="${API_KEY:-$(grep '^API_KEY=' "$ENVF" | cut -d= -f2)}"
 compose_q4(){ podman compose -p strata-q4 --env-file "$ENVF" -f compose.q4.yaml "$@"; }
 log(){ printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG"; }
 
+strip_ctx(){ printf '%s' "$1" | sed -E 's/[[:space:]]*--max-context[[:space:]]+[0-9]+//g'; }
 ENGINE_BASE="$(grep '^ENGINE_ARGS=' "$ENVF" | head -1 | cut -d= -f2-)"
+ENGINE_BASE_NC="$(strip_ctx "$ENGINE_BASE")"   # ohne --max-context: der Leiter setzt ihn selbst
 set_env(){ local line="$1"; [ -z "$line" ] && return 0; sed -i "/^$(printf '%s' "${line%%=*}")=/d" "$ENVF"; printf '%s\n' "$line" >> "$ENVF"; log "  $ENVF: $line"; }
 restore(){
   sed -i 's/^REINSTALL=.*/REINSTALL=0/' "$ENVF"
@@ -90,7 +92,7 @@ show_engine
 sweep "new-262144" "1024 49152 262144"
 
 log "-- Leiter: 1048576 (mit Basis-Kalibrierung)"
-set_env "ENGINE_ARGS=${ENGINE_BASE:+$ENGINE_BASE }--max-context 1048576"
+set_env "ENGINE_ARGS=${ENGINE_BASE_NC:+$ENGINE_BASE_NC }--max-context 1048576"
 compose_q4 up -d --force-recreate >>"$LOG" 2>&1
 if healthy; then show_engine; sweep "new-1048576" "1024 1048576"; else
   log "   1048576 startet nicht"; podman logs --tail 40 "$Q4NAME" 2>&1 | grep -aiE "context|max|error|refus|clamp|warn" | tee -a "$LOG"

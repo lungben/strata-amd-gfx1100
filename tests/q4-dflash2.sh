@@ -28,6 +28,8 @@ export API_KEY="${API_KEY:-$(grep '^API_KEY=' "$ENVF" | cut -d= -f2)}"
 compose_q4(){ podman compose -p strata-q4 --env-file "$ENVF" -f compose.q4.yaml "$@"; }
 log(){ printf '%s %s\n' "$(date '+%H:%M:%S')" "$*" | tee -a "$LOG"; }
 ENGINE_BASE="$(grep '^ENGINE_ARGS=' "$ENVF" | head -1 | cut -d= -f2-)"
+strip_ctx(){ printf '%s' "$1" | sed -E 's/[[:space:]]*--max-context[[:space:]]+[0-9]+//g'; }
+ENGINE_BASE_NC="$(strip_ctx "$ENGINE_BASE")"   # der Kontext der Basis raus: die Arme setzen ihn selbst
 ALLOW_BASE="$(grep '^ENGINE_ARGS_ALLOW=' "$ENVF" | head -1 | cut -d= -f2-)"
 set_env(){ local line="$1"; [ -z "$line" ] && return 0; sed -i "/^$(printf '%s' "${line%%=*}")=/d" "$ENVF"; printf '%s\n' "$line" >> "$ENVF"; log "  $ENVF: $line"; }
 cfg_drafting(){                     # "drafting" in der Config setzen bzw. entfernen
@@ -100,10 +102,14 @@ CTX=""                        # Leiter-Arm haengt --max-context an die Basis-ENG
 # NICHT-CUDA zurueck ("NOT_THIS_CARD" -> MTP). Nur der Config-Schluessel "drafting": "dflash2"
 # geht den richtigen Weg, der selbst das gepinnte Pack, das Fenster (--spec 5), --draft-conf
 # 0,35, --draft-tap block-input und --mtp-draft-vocab setzt.
+arm_args(){   # Leiter-Arme duerfen nicht zwei --max-context bekommen
+  if [ -z "$CTX" ]; then printf '%s' "$ENGINE_BASE"
+  else printf '%s %s' "$(strip_ctx "$ENGINE_BASE")" "$CTX"; fi
+}
 arm_mtp(){
   log "-- Arm $1: MTP (Config-Stand, --spec 3)${CTX:+, Kontext ${CTX}}"
   set_env "DRAFTING=mtp"; cfg_drafting ""
-  set_env "ENGINE_ARGS=${ENGINE_BASE}${CTX:+ $CTX}"
+  set_env "ENGINE_ARGS=$(arm_args)"
   start_q4
   wait_health 8091 || { log "   MTP-Arm startet nicht"; return 1; }
   show_engine
@@ -112,7 +118,7 @@ arm_df2(){
   log "-- Arm $1: DFlash2 (drafting=dflash2, MTP-Layer aus)${CTX:+, Kontext ${CTX}}"
   cfg_drafting dflash2
   set_env "DRAFTING=off"                     # nimmt qwen4_mtp_mode=off, der Launcher haengt sonst --mtp an
-  set_env "ENGINE_ARGS=${ENGINE_BASE}${CTX:+ $CTX}"
+  set_env "ENGINE_ARGS=$(arm_args)"
   start_q4
   wait_health 8091 || { log "   DFlash2-Arm startet nicht"; podman logs --tail 40 "$Q4NAME" 2>&1 | grep -aiE "draft|dflash|error|refus|vram" | tee -a "$LOG"; return 1; }
   show_engine
