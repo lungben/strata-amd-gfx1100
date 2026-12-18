@@ -827,6 +827,92 @@ Im selben Stand geprüft: **Vision 4/4**, Live-Decode im Normalbetrieb 71–82 t
    `|`-Trenner hat: der erste Arm verschluckt die ganze Zeile, die übrigen laufen nie.
    Getestet wird das mit einer trockenen Ausgabe der Armenliste.
 
+## Update 0.2.28 → 0.2.34: neutral auf gfx1100, aber der gelernte Expert-Profil läuft jetzt (gemessen 2026-12-18)
+
+`STRATA_REF` in `compose.yaml` und `Containerfile` auf **v0.2.34**, Build über compose,
+gesund nach 31 s. Neues Bild **`0ce9afa02219`** (7,14 GB, das alte 7,18 GB). **Kein
+Rollback-Anker gesetzt** (Platte): Rückbau heißt `STRATA_REF=v0.2.28 podman compose build`.
+Der alte Stand lief als **dangle** weiter (`3e62af86f827`) und war damit A/B-Arm, ohne ein
+markiertes Bild zu kosten.
+
+| | 0.2.28 (alt) | 0.2.34 (neu) |
+|---|---|---|
+| Control (Terminal) | 0.2.28 | 0.2.34 |
+| Engine (selbst gebaut, `engine/BUILD.json`) | 0.1.75.0 (`95783972cb5f9782`) | **0.1.84** (`36add7a735d235d4`) |
+| ROCm-Pin der venv | 7.10.0a20251120 | identisch |
+| hipBLASLt-Tabelle | `gfx1100-hipblaslt-100200` | identisch |
+| Expert-Cache beim Start | 6917 / 13,13 GiB | 6914 / 13,12 GiB |
+| Config-`args` | — | **identisch** zum Snapshot (`cfg-old.json` gegen `cfg-new.json`, keine Flag-Differenz) |
+| `drafting` | mtp | mtp (`.env` zwingt ihn; `auto` wäre jetzt DFlash2, siehe AGENTS.md) |
+| Build-Baum im Bild | weg | weg; `_rocm_sdk_devel` 3,5 GB; `ldd` 4× „not found" (identisch zum alten Bild — die vier Bibliotheken kommen über `lib_dirs`) |
+
+### A/B gegen das alte Bild (neu/alt/alt/neu, kalt, `ROUNDS=1`, 0 Gegenverkehr)
+
+`tests/ab-image.sh` mit `OLD_IMG=3e62af86f827` (Bild-ID des dangle-Gewordenen) und in
+**beiden** Armen demselben Config-Snapshot, damit die `args` nachweislich gleich sind.
+Vier Arme, je ein Sweep 48k/92k/116k; das Skript meldet **„Nicht zugeordnet … 0 Zeilen"** —
+dieses Fenster war sauber (Falle 22).
+
+| Arm | Engine | 48k | 92k | 116k | Decode (Engine-Log, Median von 3 × 400 Token) |
+|---|---|---|---|---|---|
+| N1 (neu) | 0.1.84 | 3179/s | 4716/s | 8532/s | 65,8 t/s |
+| O1 (alt) | 0.1.75.0 | 3176/s | 4717/s | 8664/s | 67,7 t/s |
+| O2 (alt) | 0.1.75.0 | 3173/s | 4711/s | 8658/s | 66,4 t/s |
+| N2 (neu) | 0.1.84 | 3135/s | 4709/s | 8626/s | 66,7 t/s |
+
+| Mittel neu gegen Mittel alt | 48k | 92k | 116k | Decode |
+|---|---|---|---|---|
+| | 3157 / 3174 = **−0,6 %** | 4712 / 4714 = **±0 %** | 8579 / 8661 = **−0,9 %** | 66,3 / 67,1 = **−1,2 %** |
+
+**Ergebnis: neutral**, deckt sich mit dem, was upstream für Flash-Next selbst meldet
+(0.1.83 → 0.1.84 „same tokens and the same logits", Tempo x0,997 bis x1,010). Die
+Kernel-Arbeit von 0.2.33/0.2.34 (Qwen4-Decode-Attention ohne Lane-Scorer, auf RX 7900
++17 … +29 %) betrifft Qwen4, **nicht** Flash-Next — upstream schreibt das ausdrücklich.
+
+Im selben Stand geprüft: **Vision 4/4**, Live-Decode im Normalbetrieb 71,6–81,7 t/s
+(`done:`-Zeilen, Expert-Cache-Treffer 86,6–89,4 %), `perf.py` 49k/400: Prefill 3223/s,
+Decode 55,9 t/s. `MemAvailable` 5,1 GiB, freie VRAM 1481 MiB unter Last.
+
+### Nebenbefund: der gelernte Expert-Profil wird jetzt benutzt (upstream #9638)
+
+Die Config nennt weiter `--expert-profile /opt/strata/terminal/data/expert-profile.bin`
+(ausgeliefertes Profil), die **Engine-argv** seit 0.2.34 aber
+`--expert-profile /data/packs/iq3_s/profile-learned.bin` — also das gelernte Profil, das
+`--expert-profile-save` seit langem schreibt. Upstream-Fix #9638: „a learned expert
+profile was saved but never reused". Für uns heißt das:
+
+* **Nachweis immer über die Engine-argv**, nicht über die Config (Falle 21 gilt auch hier).
+* Der A/B oben ist damit **kein reiner Image-Vergleich**: die N-Arme fuhren das gelernte,
+  die O-Arme das ausgelieferte Profil. Da die Differenz trotzdem im Rauschboden liegt, ist
+  das für die Bewertung egal — aber eine künftige Profil-Frage muss gegen *gelernt vs.
+  ausgeliefert* gemessen werden, nicht gegen „neu vs. alt".
+* `ENGINE_ARGS` ist davon unberührt: wir setzen nur `--expert-profile-save`; das Austauschen
+  des Lesepfads macht der Start selbst.
+
+### Reproduzierbarkeit: `STRATA_REPEATABLE=1` gemessen und abgelehnt (2026-12-18)
+
+Neues Werkzeug **`tests/repro-check.py`**: dieselbe greedy-Anfrage (`temperature 0`) drei
+mal, verglichen wird über SHA-256 von Antwort **und** Denkblock (`message.content` /
+`message.reasoning_content`) plus die Position der ersten Abweichung. Nebenbefund aus dem
+ersten Lauf: bei 700 Output-Tokens bleibt `content` leer und `finish_reason=length` — der
+Denkblock frisst das Budget. Das ist kein Fehler, nur ein Testartefakt: Output-Tokens
+erhöhen, wenn eine echte Antwort verglichen werden soll.
+
+| Stand | Ergebnis (3 Läufe, Prompt ~4k) | Decode 49k/400 |
+|---|---|---|
+| 0.2.28, Engine 0.1.75.0 | unterschiedlich, Denkblock zweigt bei **Zeichen 164 / 51** ab | — |
+| 0.2.34, Engine 0.1.84 | unterschiedlich, **Zeichen 164 / 172** | 55,9 t/s |
+| 0.2.34 **mit `STRATA_REPEATABLE=1`** | **immer noch unterschiedlich**, Zeichen 164 | **6,4 t/s** (repro-Läufe 10,1–20,7 t/s) |
+
+Upstream erklärt die Streuung jetzt selbst (und bestätigt damit unsere Falle 20 von
+innen): ein Experte, der nicht auf der Karte liegt, läuft je nach freiem RAM auf CPU oder
+GPU, „so the words can change from run to run". Der Schalter kostet auf dieser Maschine
+aber sofort die Hälfte des Tempos — eher mehr: **Faktor 9** im Decode-Test. Bei ~5 GiB
+freiem RAM pinnt er die Experten und lässt sie ständig umziehen (das Muster von #2065).
+**Entscheidung: nicht übernommen**, `STRATA_REPEATABLE=0` steht ausdrücklich in `.env`,
+damit ein späterer upstream-Defaultwechsel uns nicht erwischt. Falle 20 bleibt bestehen:
+verglichen wird weiter über Tempo, nie über Antwort-Bits.
+
 ## Qwen4-35B-A3B (UD-Q4_K_XL) als zweiter Dienst: 1M Kontext, Prefill deutlich schneller, Decode unter Flash-Next-Niveau nicht (gemessen 2026-12-05)
 
 Zweiter Dienst auf derselben Karte (Port 8091, `compose.q4.yaml`, Umschalten über

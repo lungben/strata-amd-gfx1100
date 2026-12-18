@@ -1,6 +1,6 @@
 # AGENTS.md — Strata (Qwen3.8-Flash-Next) auf Podman
 
-Strata 0.2.22 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 262144 Kontext
+Strata 0.2.34 (Tag-Pin) als Podman-Dienst: Qwen3.8-Flash-Next **IQ3_S**, 262144 Kontext
 mit KV-Streaming, int8-KV, MTP, Vision per CPU-Encoder. Port **8090**.
 AMD RX 7900 XTX (gfx1100) über HIP.
 
@@ -347,6 +347,21 @@ um, und upstreams dünne Blockauswahl in der Attention sitzt auf hauchdünnen Ab
 Maschine nicht. Wer doch Reproduzierbarkeit braucht, nimmt `--adapt-every`/`--adapt-swaps`
 zunächst aus ENGINE_ARGS und prüft, ob es ruhig wird.
 
+**Nachtrag 2026-12-18 (0.2.34): upstream nennt jetzt selbst die Ursache — und der
+dafür gedachte Schalter ist bei uns unbenutzbar.** 0.2.34 schreibt zu
+`STRATA_REPEATABLE=1`: ohne ihn laeuft „ein Experte, der nicht auf der Karte liegt, je nach
+freiem RAM auf CPU oder GPU, so the words can change from run to run". Das ist die
+bestaetigte Erklaerung und ersetzt die `adapt-*`-Vermutung oben. Nachgemessen mit
+**`tests/repro-check.py`** (3x dieselbe greedy-Anfrage, Hash von Antwort **und** Denkblock):
+0.2.28 zweigt der Denkblock bei Zeichen 164 / 51 ab, 0.2.34 bei 164 / 172, **mit
+`STRATA_REPEATABLE=1` weiterhin bei 164** — der Schalter bringt hier also nichts, kostet
+aber den Decode: 400 Token nach 49k-Prompt **6,4 tok/s statt 55,9**, repro-Läufe 10 tok/s
+statt 55–84. Bei ~5 GiB freiem RAM pinnt er die Experten und laesst sie staendig umziehen
+(#2065-Muster). `STRATA_REPEATABLE=0` steht deshalb ausdruecklich in `.env`. Nachtrag zur
+Messmethodik: bei denkenden Modellen sitzt die Antwort in `message.content`, der Denkblock
+in `message.reasoning_content`; ein leerer `content` mit `finish_reason=length` heisst nur,
+dass `max_tokens` komplett im Denkblock draufgegangen ist.
+
 ---
 
 **21. `VRAM_RESERVE_MIB` aus der `.env` ist ein Blindgänger — setup.py merkt sich seinen eigenen Wert.**
@@ -416,6 +431,39 @@ Zwei Nebenbefunde: `du -sh ~/.local/share/containers/storage` ohne root **unters
 (13 GB statt 50 GB, etliche Overlay-Verzeichnisse sind für den Nutzer nicht lesbar) — `df` oder
 `du` mit root benutzen. Und: das Bild im laufenden Container ist nicht das, was das Tag anzeigt
 (Falle 1), auch das blockiert das Löschen einer Ebene.
+
+---
+
+**25. Seit 0.2.34 ist `DRAFTING=mtp` in der `.env` die einzige Bremse gegen DFlash2 — und der Entrypoint loggt nichts, wenn sie already holds.**
+`strata_control/drafting.py`: `auto` nimmt DFlash2 auf **jedem** Backend mit DFlash2-Code
+(`DFLASH2_BACKENDS = cuda, hip, metal, sycl`), sobald das Modell Flash-Next heisst. gfx1100
+steht bei upstream **nicht** in der getesteten Menge (`_TESTED` = gfx1151, gfx1201, sm_120/121,
+arc_a), `AUTO_MTP` kennt nur gfx1201 — `auto` will DFlash2 also auch auf unserer Karte.
+Zusätzlich verschiebt 0.2.34 den Drafter-Download zur **Installation** („Starting a model
+never downloads"): ein `REINSTALL=1`-Setup-Lauf kann die 0,8 GB ungefragt holen, und dann
+fallen `--mtp`, `--spec` und unser `--spec-min-p` weg (eine Anfrage gleichzeitig).
+Ohne Pack im Volume bleibt Auto bei MTP (NOT_DOWNLOADED) — `/var/lib/strata-data/dflash2/`
+existiert hier nicht, nachpruefbar. Der Entrypoint schreibt den Config-Key bei jedem Start,
+**aber schweigt**, wenn er schon den richtigen Wert hat (`if cfg.get("drafting") == mode:
+sys.exit(0)`) — eine fehlende `drafting gesetzt:`-Logzeile heisst also nicht „Schluessel
+fehlt". Nachweis ist die Engine-argv: `--mtp /data/mtp/rt` da und kein `--draft dflash2`.
+
+**26. `--kv-grow` an der RX 7900 auf Linux nicht setzen — upstream lässt es auf Linux bewusst bleiben.**
+0.2.34 schaltet KV-Wachstum nur auf Windows-AMD-Karten und schreibt den Grund: „Linux keeps
+the K/V allocated up front, **because an RX 7900 XT faulted in 5 of 30 starts there**". Der
+hipMemAddressReserve-Startfehler aus 0.2.30 (R9700, jeder zweite Start mit `--kv-grow`) ist
+gefixt, an der Linux-Regel ändert das nichts. Der Flag gehört deshalb **nicht** in
+`ENGINE_ARGS` — er ist auch nie drin gewesen.
+
+**27. Der gelernte Expert-Profil sitzt in der Engine-argv, die Config nennt weiter das ausgelieferte — Nachweis argv, nicht Config (verwandt mit Falle 21).**
+Seit 0.2.34 (upstream #9638: „a learned expert profile was saved but never reused") tauscht
+der Start beim Start das Leseprofil gegen das gelernte aus: Config `args` zeigen
+`--expert-profile /opt/strata/terminal/data/expert-profile.bin`, die argv der laufenden Engine
+`--expert-profile /data/packs/iq3_s/profile-learned.bin`. Wir setzen in `ENGINE_ARGS` nur
+`--expert-profile-save`, das Austauschen macht der Start selbst. Fuer Messlaeufe heisst das:
+ein **Bildervergleich seit 0.2.34 ist immer zugleich ein Vergleich „gelerntes gegen
+ausgeliefertes Profil"** — welches lief, steht nur in
+`tr "\0" " " < /proc/$(pgrep -f "engine/strata --serve"|head -1)/cmdline`.
 
 ---
 
@@ -718,6 +766,31 @@ Produktionscontainer weiter auf dem 16:17-Bild dieses Tages (`0762933165c8`), wa
 laufenden Container gegen 11 im markierten Bild. Beide Bilder sind 0.2.28 / Engine 0.1.75.0, der A/B
 bleibt gueltig. Erledigt am 2026-12-05 mit `up -d --force-recreate` (gesund nach 40 s). Nebenbefund:
 das haengende Bild liess sich erst danach loeschen — der laufende Container war sein Beleger.
+
+Gemessen am **2026-12-18 beim Sprung 0.2.28 → 0.2.34** (Control 0.2.34, selbst gebaute
+Engine **0.1.84**, src `36add7a735d235d4`): Build über compose, gesund nach **31 s**, Vision
+**4/4**, Expert-Cache **6914 / 13,12 GiB** (vorher 6917 / 13,13), ROCm-Pin (7.10.0a20251120)
+und hipBLASLt-Tabelle unverändert, **Config-`args` identisch** zum Snapshot, `drafting: mtp`.
+A/B gegen das alte Bild (`tests/ab-image.sh`, kalt, Arme neu/alt/alt/neu, Meldung
+„Nicht zugeordnet: 0 Zeilen" = Fenster sauber): Prefill 48k/92k/116k
+**3176 / 4714 / 8661 (alt, 0.1.75.0) → 3157 / 4712 / 8579 (neu, 0.1.84)** = ±0 bis −0,9 %,
+Decode-Median aus dem Engine-Log 67,1 → 66,3 t/s (−1,2 %) — **erneut neutral auf gfx1100**,
+und das deckt sich mit upstreams eigener Aussage (Flash-Next 0.1.83 → 0.1.84: gleiche Tokens,
+gleiche Logits, Tempo x0,997 bis x1,010). Die großen Qwen4-Gewinne aus 0.2.33/0.2.34
+(RX 7900: Decode +17 … +29 %, Prompt ×1,15 … ×2,00) betreffen **Qwen4, nicht Flash-Next** —
+upstream schreibt das ausdrücklich. Bild **`0ce9afa02219`**, 7,14 GB (alt 7,18 GB).
+**Kein Rollback-Anker gesetzt** (bewusst, Platte): das alte Bild wurde durch den Neubau nur
+dangle (`3e62af86f827`) und war als Bild-ID-Arm trotzdem messbar; Rollback heißt
+`STRATA_REF=v0.2.28 podman compose build` + `up -d --force-recreate`. Neu im Betrieb:
+Falle **25** (`auto` = DFlash2 für Flash-Next, `DRAFTING=mtp` ist jetzt Pflicht), Falle **26**
+(`--kv-grow` auf Linux/RX 7900 faultet), Falle **27** (gelerntes Expert-Profil steckt in der
+Engine-argv, nicht in der Config). Neu gemessen und **abgelehnt**: `STRATA_REPEATABLE=1`
+(Falle 20, Nachtrag: bringt keine Reproduzierbarkeit und kostet den Decode im Faktor 9).
+Zwei Build-Nebenbefunde: `terminal/requirements.txt` ist zwischen 0.2.28 und 0.2.34
+**bytegleich** (die venv-Ebene wäre inhaltlich gleich, wird aber durch die Clone-Ebene neu
+gezogen), und `ldd` der Engine meldet in BEIDEN Bildern dieselben vier „not found"
+(`libhipblas`, `librocblas`, `libhipblaslt`, `libamdhip64`) — die kommen zur Laufzeit über
+`lib_dirs`, ein Blindgänger als Fehlerquelle.
 
 **Warum ein eigenes Containerfile:** Das offizielle Strata-Dockerfile ist CUDA-only
 (`FROM nvidia/cuda`). ROCm kommt hier aus Stratas eigener TheRock-Installation in die

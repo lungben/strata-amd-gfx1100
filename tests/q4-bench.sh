@@ -30,7 +30,10 @@ PRODNAME="${PRODNAME:-strata-iq3s}"
 ENVF="${ENVF:-.env.q4}"
 CFG="${CFG:-/var/lib/strata-data/q4/config/strata-qwen4-35b-a3b-ud-q4_k_xl.json}"
 COMPDIR="${COMPDIR:-/var/lib/strata-data/q4/components}"
-ENGINE_DIR="$(ls -1d "$COMPDIR"/shapes/q4_lite/engine/*/ 2>/dev/null | sort -V | tail -1)"
+# Ab 0.2.34 gibt es keine q4-lite-Component mehr: Qwen4 laeuft auf der main-Engine, deren
+# Component-Ordner heisst nicht mehr q4_lite. Deshalb nach ALLEN shapes suchen (sort -V
+# haelt die neueste Version oben).
+ENGINE_DIR="$(ls -1d "$COMPDIR"/shapes/*/engine/*/ 2>/dev/null | sort -V | tail -1)"
 STAGE="${STAGE:-262144}"
 LADDER="${LADDER-524288 1048576}"
 OUT_DIR="${OUT_DIR:-/tmp/opencode/q4-bench}"
