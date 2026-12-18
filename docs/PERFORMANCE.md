@@ -1024,6 +1024,57 @@ und in `.env.q4` wieder explicit gesetzt — AGENTS.md, Falle 29. Wer die neuen 
 will: Engine-Schritt im Setup-Pfad des q4-Dienstes (`REINSTALL=1` in `.env.q4`,
 Messfenster mit stehender Produktion vermeiden, AGENTS.md Falle 28).
 
+### Qwen4 auf Engine 0.1.84 geholt: Schreiben +35 %, Prompt unverändert (2026-12-18)
+
+Zweites Fenster am selben Tag (`/tmp/opencode/q4-engine-update.sh`, Produktion runter,
+`REINSTALL=1` in `.env.q4`, dann Messung, dann Produktion hoch). Der Setup-Lauf holt in
+**104 s** die `strata-q4-lite` **0.1.84 / Variante `rx7900`** in die Shape-Component
+(`shapes/q4_lite/engine/0.1.84-linux-x86_64-hip-rx7900`, 193 MB, eigene ROCm-Laufzeit,
+hipBLASLt 100200, `vision: gpu` für gfx1100/01/02) und meldet dabei:
+**„Updating the draft layer to Qwen's new version (about 1.7 GB to fetch, one time)"** —
+der MTP-Draft-Layer wird aus Qwens offiziellem BF16-Checkpoint (ModelScope) neu geholt,
+weil Unsloth/Qwen am **7.12.** eine **neue MTP-Fassung** veröffentlicht haben. Der Key
+`exe` bleibt `component:strata-q4-lite`, die argv zeigt die neue Version (Falle 28).
+
+A/B gegen das Morgen-Fenster: identische Flags (argv verglichen: pcie-frac 0,35, adapt-*,
+`--kv-resident 131072`, gelernte Profil, `--spec 3`), identische Stufen, ROUNDS 1:
+
+| Stand | Engine + Drafter | Prefill 48k / 251k (Engine-Log) | Decode-Median (Engine-Log) |
+|---|---|---|---|
+| morgens 15:47 | 0.1.74.1 + MTP von Qwens **alter** Fassung | 4373 / 4338 | **78,2 t/s** (n=3) |
+| abends 16:34 | **0.1.84** + MTP von Qwens **neuer** Fassung | 4373 / 4338 | **105,3 t/s** (n=3, 96–108) |
+
+Bank-Decode derselben Stufen (`bench-context.py`, warmer Cache): 1k **87,8 → 97,6**,
+48k **48,7 → 57,9**, 251k **34,6 → 38,5** t/s. Kontextleiter 1.048.576 (jetzt **mit**
+Kalibrierung): Prefill 2477 → **2406/s**, Decode-Median 90,1 → **110,2** (n=2, min 69).
+
+Zwei Aussagen:
+
+1. **Der Decode-Sprung ist real, aber nicht allein der Engine zuzuordnen.** Im selben
+   Fenster wechselten Engine (0.1.74.1 → 0.1.84) **und** Draft-Layer. Die neue MTP-Fassung
+   ist der wahrscheinlichere Hauptgewinn: unsloths eigene numbers zeigen die mittlere
+   akzeptierte Kettenlänge **2,51 → 3,07** bei 3 Drafts (UD-Q4_K_XL), der Gewinn sitzt in
+   Draft 2 und 3 — unser `--spec 3` schöpft das aus. Eine saubere Trennung wäre nur mit
+   dem alten `mtp-rt` möglich, und das ist beim Update ersetzt worden.
+2. **Der Prompt ist auf der GGUF-Route unverändert** (4373/s @48k, 4338/s @251k, auf die
+   Sekunde gleich; 1M 2477 → 2406/s = −3 %). Upstreams „Prompt ×1,15 … ×2,00 auf RX 7900"
+   (0.2.33/0.2.34) ist bei uns **nicht** angekommen — diese Zahlen gehören zu den
+   `.strata`-Stufen, nicht zum installierten GGUF-Bau.
+
+Preis: 193 MB neue Component (die alte 0.1.74.1 bleibt mit 798 MB im Volume liegen, ist
+aber außer Gebrauch — `podman`-Volume, löschen ginge, kostet nur den Rollback).
+
+**Zu den GGUF-Dateien selbst (gefunden beim Nachfragen, 18.12.):** Unsloth hat die
+UD-Q4_K_XL-Shards am 7.12. neu hochgeladen („Official Qwen4 MTP update"). **Größen identisch,
+Inhalt von Shard 1 nicht**: HF-LFS-Summe `df7f699d…`, unsere (Download 4.12.)
+`c70ce391…`; Shard 2 ist identisch (`419b9385…`). Für Strata **kein Handlungsbedarf** —
+der Drafter kommt aus dem BF16-Checkpoint, nicht aus dem eingebauten MTP-Layer der GGUF.
+Ein Nachrüsten mit `MTP/graft_mtp.py` (lädt nur die MTP-Bytes) würde den Quell-Digest in
+`trunk40.gguf.prepared.json` ändern und damit trunk40 (24 GB) und den Pack neu auslösen;
+nötig ist es nur, wenn wieder der llama.cpp-Weg das Modell laden soll. Seit dem 9.12. liegen
+zusätzlich **DFlash2-Drafter** für Qwen4 im Repo (`MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf`
+431 MB / `Q4_K_M` 240 MB) — 0.2.33 kann DFlash2 für Qwen4, bei uns läuft MTP, ungetestet.
+
 ## Durchsatz-Hebel: was nichts bringt (gemessen 2026-10-11)
 
 Ausgangswert, mit `tests/perf.py … 49152 400` direkt vor den Änderungen gemessen:

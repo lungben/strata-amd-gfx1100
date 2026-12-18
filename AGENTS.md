@@ -488,6 +488,18 @@ schiebt die **.strata-Stufen** (Compact/Balanced/Ultra) auf die main-Engine
 * Von Hand die Component-Löschen ist der billigste Test NICHT: ohne Package im Volume und
   ohne Setup-Lauf startet der Dienst gar nicht erst.
 
+**Nachtrag 2026-12-18 (Abend): der Setup-Pfad holt die neue Engine sehr wohl — 104 s.**
+`REINSTALL=1` in `.env.q4` + `up -d --force-recreate` (Produktion runter) zieht
+`strata-q4-lite-0.1.84-linux-x86_64-hip-rx7900` in dieselbe Shape-Component
+(`shapes/q4_lite/engine/0.1.84-...`, 193 MB, eigene ROCm-Laufzeit, hipBLASLt 100200,
+`vision: gpu` für gfx1100/01/02). Der Config-Key `exe` bleibt dabei
+`component:strata-q4-lite` — **Nachweis ist wieder die argv**, nicht die Config. Die alte
+0.1.74.1 (798 MB) bleibt außer Gebrauch im Volume liegen. Derselbe Lauf meldet
+„Updating the draft layer to Qwen's new version (about 1.7 GB to fetch, one time)" und holt
+den MTP-Layer aus Qwens BF16-Checkpoint (ModelScope) neu — gemessen **+35 % Decode**
+(78,2 → 105,3 t/s), Prefill unverändert. Details `docs/PERFORMANCE.md`, Abschnitt
+„Qwen4 auf Engine 0.1.84 geholt".
+
 **29. Ein Leiter-Arm, der `ENGINE_ARGS` überschreibt, verliert die Kalibrierung — und löscht sie am Ende aus der `.env`.**
 `tests/q4-bench.sh` setzte für die Kontextstufen `ENGINE_ARGS=--max-context <ctx>` und
 nahm damit alles andere raus; beim 2026-12-18-Lauf fuhren die Arme 524288 und 1048576
@@ -498,6 +510,20 @@ Aufräum-Satz `sed -i '/^ENGINE_ARGS=.*max-context/d'` war auch der Grund, wesha
 sie stand danach nur noch in der Config. Behoben: Basis wird vor dem Leiter gelesen
 (`ENGINE_BASE`), jeder Arm hängt `--max-context` daran, und `restore_envq4` (auch im Trap)
 schreibt die Basis zurück. `.env.q4` nennt die Kalibrierung jetzt wieder ausdrücklich.
+
+**30. Unsloth hat die Qwen4-GGUFs am 7.12. neu hochgeladen — gleiche Größe, anderer Inhalt
+(Shard 1). Für Strata folgenlos, für `graft_mtp.py` nicht.**
+Nachgefragt am 18.12.: der Commit „Official Qwen4 MTP update" (7.12., DFlash2-Dateien am
+9.12.) hat `UD-Q4_K_XL` ersetzt. **Größen unverändert**, Shard 1 sha256 unterschiedlich
+(HF `df7f699d…`, unser Bestand vom 4.12. `c70ce391…`), Shard 2 identisch (`419b9385…`).
+Strata stört das nicht: sein Drafter kommt aus Qwens **BF16-Checkpoint**
+(`tools/mtp_fetch.py`, gemeldet als `qwen4-bf16:e45bb9529f2e…`), nicht aus dem eingebauten
+MTP-Layer der GGUF — der Setup-Lauf hat ihn am 18.12. auf die neue Fassung gestellt. Wer die
+bytegleiche Vorlage will (z. B. für den llama.cpp-Weg): `MTP/graft_mtp.py` patcht vor Ort,
+aber damit ändert sich der Quell-Digest in `trunk40.gguf.prepared.json` — **trunk40 (24 GB)
+und der Pack** bauen neu. Seit 9.12. liegen zusätzlich **DFlash2-Drafter** für Qwen4 im Repo
+(`MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf` 431 MB, `Q4_K_M` 240 MB); 0.2.33 kann DFlash2 auch für
+Qwen4 — bei uns läuft MTP, DFlash2 für Qwen4 ist auf gfx1100 ungetestet.
 
 ---
 
@@ -929,7 +955,7 @@ Freier RAM bei 1M Kontext: 24,4 GiB (Produktion steht dann).
   sind also optimistisch (Prefix-Reuse plus PLE-Treffer). Gilt für alle großen Zahlen in
   dieser Datei, nicht nur für Qwen4.
 
-**Nachtrag 2026-12-18 (Bild 0.2.34, q4-Dienst unverändert gemessen):** der q4-Container
+**Nachtrag 2026-12-18 (Bild 0.2.34, q4-Dienst zuerst unverändert gemessen):** der q4-Container
 startet nach dem Bild-Update gesund in **15–21 s** und läuft weiter auf seiner
 Volume-Component **0.1.74.1** (`shapes/q4_lite/engine/…-hip-rx7900`), weder Umzug noch
 eine Fehlermeldung — siehe neue Falle **28**. Werte dieses Fensters (Arm A,
@@ -939,6 +965,19 @@ eine Fehlermeldung — siehe neue Falle **28**. Werte dieses Fensters (Arm A,
 pessimistisch für den späteren Betrieb). Der Vergleich gegen die Tabelle vom 5.12. ist
 **kein** Versionsvergleich: andere Stufen, anderer Korpus-Stand, andere Arme — gemessen
 werden Versionsunterschiede nur A/B im selben Fenster.
+
+**Abends desselben Tages auf 0.1.84 geholt** (`REINSTALL=1` in `.env.q4`, 104 s Setup, dann
+A/B mit identischen Flags): Prefill unverändert (48k **4373/s**, 251k **4338/s**, 1M
+**2406/s**), Decode-Median **78,2 → 105,3 t/s**, Bank-Decode 1k 87,8 → 97,6 / 48k 48,7 →
+57,9 / 251k 34,6 → 38,5. Zwei Dinge änderten sich im selben Fenster: die Engine
+(0.1.74.1 → 0.1.84) **und** der MTP-Draft-Layer — der Setup-Lauf meldet „Updating the draft
+layer to Qwen's new version (about 1.7 GB)" und holt ihn aus Qwens offiziellem
+BF16-Checkpoint. Upstream nennt für die neue MTP-Fassung die mittlere akzeptierte
+Kettenlänge **2,51 → 3,07** (UD-Q4_K_XL, 3 Drafts), der Gewinn sitzt in Draft 2 und 3 —
+`--spec 3` schöpft das aus, eine saubere Trennung Engine/Drafter ist nicht mehr möglich
+(altes `mtp-rt` beim Update ersetzt). Upstreams Prompt-Gewinne (×1,15 … ×2,00 auf RX 7900)
+sind auf der GGUF-Route **nicht** angekommen. Zahlen: `docs/PERFORMANCE.md`,
+„Qwen4 auf Engine 0.1.84 geholt".
 
 ---
 
