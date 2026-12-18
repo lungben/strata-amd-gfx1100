@@ -1075,6 +1075,33 @@ nötig ist es nur, wenn wieder der llama.cpp-Weg das Modell laden soll. Seit dem
 zusätzlich **DFlash2-Drafter** für Qwen4 im Repo (`MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf`
 431 MB / `Q4_K_M` 240 MB) — 0.2.33 kann DFlash2 für Qwen4, bei uns läuft MTP, ungetestet.
 
+### DFlash2 statt MTP am Qwen4: −18 … −22 % Decode (gemessen 2026-12-18)
+
+0.2.33 brachte DFlash2 auch für Qwen4-35B-A3B, und die q4-Engine 0.1.84 kann es auf unserer
+Karte (`--draft-tap` und die 512-weite DF2P-Geometrie sind im Binary, der Control-Plan nennt
+**0,41 GB VRAM** — weniger als der MTP-Layer). Getestet mit `tests/q4-dflash2.sh`
+(A/B/A/B im selben Fenster, Stufen 1k/48k/251k und 1M, ROUNDS 1, Engine-argv verglichen):
+
+| Arm | Drafter | Prefill 48k / 251k | Decode-Median (Engine-Log) |
+|---|---|---|---|
+| M1 / M2 | MTP, `--spec 3` | 4373 / 4194–4265 | **100,0 / 105,6 t/s** (n=3) |
+| D1 / D2 | **DFlash2** (`--spec 5`, `--draft-conf 0,35`, `--draft-tap block-input`) | 4373 / 4338 | **82,1 / 82,7 t/s** (n=3) |
+| 1M-M3 | MTP | 1,0M: 2417 | **108,8 t/s** |
+| 1M-D3 | DFlash2 | 1,0M: 2447 | **86,1 t/s** |
+
+Bank-Decode derselben Stufen: 1k 94,8/101,8 (MTP) gegen **79,8/80,0** (DFlash2), 48k
+55,9/57,7 gegen **50,4/50,5**, 251k 36,8/38,4 gegen **35,0/35,2**. Prefill unverändert.
+
+**Entscheidung: MTP bleibt.** Der Pack bleibt nicht liegen (`/var/lib/strata-data/q4/dflash2/`
+wurde gelöscht) — ohne Pack bleibt auch `auto` beim MTP. Zwei Fallen dabei:
+
+* Nur der Config-Key **`drafting: "dflash2"`** (plus `qwen4_mtp_mode: "off"`) geht den
+  richtigen Weg. Ein eigenes `--draft-model` in `user_args`/`args` nimmt den Zweig
+  `q4_lite_draft_mode`, und der fällt auf Nicht-Cuda still auf MTP zurück (`NOT_THIS_CARD`).
+* Die Engine meldet bei MTP **„Drafting: MTP (DFlash2 is for Qwen3.8-Flash-Next only)"** —
+  die Zeile ist seit 0.2.33 falsch. Nachweis ist das Control-Log („drafting: DFlash2 alone")
+  und die argv (`--draft dflash2`, kein `--mtp`).
+
 ## Durchsatz-Hebel: was nichts bringt (gemessen 2026-10-11)
 
 Ausgangswert, mit `tests/perf.py … 49152 400` direkt vor den Änderungen gemessen:

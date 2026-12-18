@@ -523,7 +523,24 @@ bytegleiche Vorlage will (z. B. für den llama.cpp-Weg): `MTP/graft_mtp.py` patc
 aber damit ändert sich der Quell-Digest in `trunk40.gguf.prepared.json` — **trunk40 (24 GB)
 und der Pack** bauen neu. Seit 9.12. liegen zusätzlich **DFlash2-Drafter** für Qwen4 im Repo
 (`MTP/dflash-Qwen4-35B-A3B-Q8_0.gguf` 431 MB, `Q4_K_M` 240 MB); 0.2.33 kann DFlash2 auch für
-Qwen4 — bei uns läuft MTP, DFlash2 für Qwen4 ist auf gfx1100 ungetestet.
+Qwen4 — gemessen am 18.12. (Falle **31**): **−20 % Decode**, MTP bleibt.
+
+**31. DFlash2 gibt es seit 0.2.33 AUCH für Qwen4 — der Entrypoint behauptete das Gegenteil,
+und gemessen ist es ein Verlust von 20 %.**
+Nachgemessen 2026-12-18 (`tests/q4-dflash2.sh`, A/B/A/B, Engine 0.1.84/gfx1100):
+Decode-Median 100,0/105,6 t/s (MTP) gegen **82,1/82,7** (DFlash2), bei 1M 108,8 gegen
+**86,1** — Prefill gleich. Der VRAM-Preis wäre klein (Control-Plan: 0,41 GB, weniger als der
+MTP-Layer), entschieden: **MTP bleibt**, der Pack (222 MB) wurde wieder gelöscht — ohne Pack
+bleibt auch `auto` beim MTP. Der einzige Weg, der funktioniert: Config-Key
+**`drafting: "dflash2"`** plus `qwen4_mtp_mode: "off"`. Zwei Blindgänger:
+(a) ein eigenes `--draft-model` in `user_args`/`args` fällt im Zweig `q4_lite_draft_mode`
+auf Nicht-Cuda still auf MTP zurück (`NOT_THIS_CARD`);
+(b) die Engine loggt bei MTP „Drafting: MTP (DFlash2 is for Qwen3.8-Flash-Next only)" —
+seit 0.2.33 falsch, Nachweis ist das Control-Log („drafting: DFlash2 alone") und die argv.
+`entrypoint.sh` schreibt jetzt beide Keys, wenn `DRAFTING=dflash2` in `.env.q4` steht
+(wirksam ab dem nächsten Build; das alte Verhalten war ein `sys.exit(0)` mit Kommentar
+„gibt es für Qwen4 nicht"). Hole-Skript fuer den Pack: `tests/q4-dflash2-fetch.sh`
+(222,7 MB selq4-Pack, laeuft ohne GPU).
 
 ---
 

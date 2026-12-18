@@ -528,25 +528,32 @@ except (OSError, ValueError) as exc:
     print(f"DRAFTING: Config nicht lesbar ({exc}) - uebersprungen")
     sys.exit(0)
 
-# Qwen4-35B-A3B hat einen anderen Schalter als die Qwen-Modelle: dort heisst der
-# Schluessel "drafting", bei Qwen4 "qwen4_mtp_mode" (auto | on | off) neben dem
-# Pfad-Key "qwen4_mtp" (den schreibt setup.py). DFlash2 gibt es fuer Qwen4 nicht.
+# Qwen4-35B-A3B hat einen anderen Schalter als die Qwen-Modelle: bei Qwen4 heisst der
+# Schluessel "qwen4_mtp_mode" (auto | on | off) neben dem Pfad-Key "qwen4_mtp" (den
+# schreibt setup.py). DFlash2 GIBT ES AUCH FUER QWEN4 (seit 0.2.33; gemessen 2026-12-18
+# an der q4-Engine 0.1.84/gfx1100: --draft-tap und die 512-weite DF2P-Geometrie sind
+# drin, decodiert aber -20 % gegen MTP - deshalb bleibt MTP). Der Control-Weg dafuer ist
+# der allgemeine "drafting"-Key: drafting=dflash2 + qwen4_mtp_mode=off. Achtung: die
+# Engine meldet im Log trotzdem "Drafting: MTP (DFlash2 is for Qwen3.8-Flash-Next only)",
+# wenn MTP gewaehlt ist - die Zeile ist irrefuehrend, Nachweis ist "drafting: DFlash2
+# alone" im Control-Log und die Engine-argv (--draft dflash2, kein --mtp).
 is_q4 = (str(cfg.get("exe") or "").startswith("component:strata-q4")
          or str(cfg.get("arch") or "").startswith("qwen4exp")
          or any(str(k).startswith("qwen4_") for k in cfg))
 if is_q4:
+    want = {"mtp": "on", "off": "off", "auto": "auto", "dflash2": "off"}[mode]
+    before = (cfg.get("qwen4_mtp_mode"), cfg.get("drafting"))
     if mode == "dflash2":
-        print("DRAFTING: dflash2 gibt es fuer Qwen4-35B-A3B nicht - Config bleibt, wie sie ist")
-        sys.exit(0)
-    want = {"mtp": "on", "off": "off", "auto": "auto"}[mode]
-    if cfg.get("qwen4_mtp_mode") == want:
-        sys.exit(0)
+        cfg["drafting"] = "dflash2"
+    else:
+        cfg.pop("drafting", None)      # ohne diesen Key nimmt die Control den Qwen4-eigenen Weg
     cfg["qwen4_mtp_mode"] = want
-    tmp = path + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(cfg, f, indent=1)
-    os.replace(tmp, path)
-    print(f"qwen4_mtp_mode gesetzt: {want}")
+    if (cfg.get("qwen4_mtp_mode"), cfg.get("drafting")) != before:
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(cfg, f, indent=1)
+        os.replace(tmp, path)
+        print(f"qwen4_mtp_mode gesetzt: {want}" + (", drafting: dflash2" if mode == "dflash2" else ""))
     sys.exit(0)
 
 if cfg.get("drafting") == mode:
