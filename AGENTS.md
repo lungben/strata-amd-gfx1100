@@ -510,6 +510,14 @@ Aufräum-Satz `sed -i '/^ENGINE_ARGS=.*max-context/d'` war auch der Grund, wesha
 sie stand danach nur noch in der Config. Behoben: Basis wird vor dem Leiter gelesen
 (`ENGINE_BASE`), jeder Arm hängt `--max-context` daran, und `restore_envq4` (auch im Trap)
 schreibt die Basis zurück. `.env.q4` nennt die Kalibrierung jetzt wieder ausdrücklich.
+**Nachtrag derselbe Abend: der Leiter hinterlässt auch eine Leiche in der Config.** Nach dem
+1M-Fenster standen `--max-context 1048576` (und ein altes `--spec 2`) in den `args` der
+q4-Config — der nächste Start wäre mit 1 Mio. Kontext und dem dazu bemessenen Expert-Cache
+hochgekommen, obwohl `CONTEXT=262144` in `.env.q4` steht (setup.py schreibt die args nur im
+Setup-Lauf neu). Gegenmittel: `.env.q4` nennt `--max-context 262144` jetzt in `ENGINE_ARGS`
+(entrypoint.sh entfernt die vorhandene Version desselben Flags bei jedem Start), und die
+Leiter-Skripte streichen den Basis-Kontext vorher (`strip_ctx` / `arm_args`), damit nicht
+zwei da stehen.
 
 **30. Unsloth hat die Qwen4-GGUFs am 7.12. neu hochgeladen — gleiche Größe, anderer Inhalt
 (Shard 1). Für Strata folgenlos, für `graft_mtp.py` nicht.**
