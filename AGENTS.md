@@ -67,6 +67,18 @@ podman rmi localhost/strata:<alter-tag>       # der echte Platz sitzt in den MAR
                                               # Nie `podman system reset` - wirft alles weg (Falle 17)
 ```
 
+**Git-Standorte (Stand 2026-12-18).** Drei Remotes: `origin` = `https://github.com/lungben/strata-amd-gfx1100`
+(oeffentlich, MIT), `github` = dieselbe Repo per SSH, `local` = `lungwitz@synology:/volume1/public/git/strata`.
+**Push auf GitHub ist von dieser Kiste nicht moeglich** — die SSH-Key-Kombination aus `~/.ssh/config`
+ gehoert nur der Synology, der Schluessel (`~/.ssh/id_ed25519.pub`) ist bei GitHub nicht registriert,
+und es gibt weder Credential-Helfer noch Token noch `gh`. Nach dem Registrieren des Keys:
+`git push github main`.
+Die **NAS hat eine andere Geschichte** als `main`: der Umbau fuer die Oeffentlichkeit (LAN-IPs durch
+Platzhalter, MIT-Lizenz, Commit `22ad023`) hat einen neuen Stamm erzeugt, deshalb ist dort ein
+Fast-forward nicht moeglich. Am 18.12. mit `--force` ueberschrieben; die alte Vorgeschichte liegt auf
+der NAS als Tag **`vor-umbau-2026-12-18`** (= `a92333a`) weiter bereit, zusaetzlich der alte Zweig
+`strata0.2` (`4e581fa`). Von Hand nachpruefen: `git ls-remote local`.
+
 **Platte aufgeraeumt am 2026-12-05 (vorher 70 GiB frei, am Abend 166 GiB, 86 % belegt).**
 Davon gehen auf diese Session zurück: Qwen4-Cache bei llama.cpp (35 GB), `llama.cpp:full-rocm`
 (25,7 GB), MTP-Quellmaterial (5,7 GB), Handbau-Reste (1,1 GB), `q4-test`-Bild (12,6 GB) und das
