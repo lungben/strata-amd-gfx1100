@@ -79,6 +79,17 @@ MTP-Quellmaterial `/var/lib/strata-data/mtp/{tensors,mtp-q2_0.gguf,*-inventory*,
 (5,7 GB). **`mtp/rt` ist geblieben** — das braucht die Engine. Ein spaeterer `REINSTALL=1` laedt die
 MTP-Tensoren neu (upstreams `tools/mtp_fetch.py` prueft gegen gepinnte Hashes) und baut `rt` erneut.
 
+**Aufgeraeumt am 2026-12-18 (Update-Tag):** altes Bild `3e62af86f827` (0.2.28) geloescht —
+**echte ~7 GB**, weil der Neubau auch venv/ROCm/Engine neu gebaut hat (Falle 24). Dazu die
+sechs haengenden Zwischen-Ebenen des neuen Builds (`podman rmi 1f15541e9dd2`) — die brachten
+wie erwartet **nichts**, die Ebenen sind mit dem Bild geteilt. Im q4-Volume: die ungenutzte
+alte Engine `0.1.74.1-…-hip-rx7900` geloescht (Netto nur **~126 MB**, die ROCm-Bibliotheken
+der beiden Versionen waren hart verlinkt — `du` schrieb sie vorher der ersten Version zu),
+der DFlash2-Pack (222 MB) nach dem Test, und der Handbau-Bestand vom 4.12. unter
+`/var/lib/strata-data/q4-test/` (`driver.sh`, `mtp_probe*.sh`, `log/`, `out/`, `config/`,
+`entrypoint/`, `profiles/`) — dort liegen jetzt nur noch `models/` (in Gebrauch) und
+`README-NICHT-LOESCHEN.txt`. Stand: **303 GB frei**.
+
 **Qwen4-Shards jetzt nur noch einmal (2026-12-05):** die Shards lagen byte-identisch zweimal auf der
 Platte (per `cmp` geprueft) — hier unter `/var/lib/strata-data/q4-test/models/` (ext4, im Gebrauch von
 Strata) und im llama.cpp-HF-Cache `~/podman/llamacpp/models/models--unsloth--Qwen4-35B-A3B-GGUF/`
@@ -494,7 +505,9 @@ schiebt die **.strata-Stufen** (Compact/Balanced/Ultra) auf die main-Engine
 (`shapes/q4_lite/engine/0.1.84-...`, 193 MB, eigene ROCm-Laufzeit, hipBLASLt 100200,
 `vision: gpu` für gfx1100/01/02). Der Config-Key `exe` bleibt dabei
 `component:strata-q4-lite` — **Nachweis ist wieder die argv**, nicht die Config. Die alte
-0.1.74.1 (798 MB) bleibt außer Gebrauch im Volume liegen. Derselbe Lauf meldet
+0.1.74.1 (798 MB) bleibt außer Gebrauch im Volume liegen — **am Abend des 18.12. geloescht**
+(Netto ~126 MB, die ROCm-Bibliotheken beider Versionen waren hart verlinkt). Ein q4-Rollback
+heisst jetzt: Setup-Lauf (`REINSTALL=1`), der die Component wieder aus dem Feed holt. Derselbe Lauf meldet
 „Updating the draft layer to Qwen's new version (about 1.7 GB to fetch, one time)" und holt
 den MTP-Layer aus Qwens BF16-Checkpoint (ModelScope) neu — gemessen **+35 % Decode**
 (78,2 → 105,3 t/s), Prefill unverändert. Details `docs/PERFORMANCE.md`, Abschnitt
